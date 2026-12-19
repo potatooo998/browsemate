@@ -1,6 +1,8 @@
 "use strict";
 globalThis.BrowsermateRouter = (() => {
   const ORIGIN = "https://openrouter.ai", API = ORIGIN + "/api/v1";
+  const unavailable = new Map();
+  let catalogNote = "";
   function random() { return encoded(crypto.getRandomValues(new Uint8Array(32))); }
   function encoded(bytes) { return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); }
   // Only selected error fields are retained. Never store the request or raw response.
@@ -93,7 +95,7 @@ globalThis.BrowsermateRouter = (() => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
     const auth = new URL(ORIGIN + "/auth");
     // OpenRouter uses callback_url; Firefox reads redirect_uri from this URL.
-    auth.search = new URLSearchParams({callback_url: redirect.href, redirect_uri: redirect.href, state, code_challenge: encoded(new Uint8Array(digest)), code_challenge_method: "S256", key_label: "Browsermate", limit: "1.00", expiration: "1-day"}).toString();
+    auth.search = new URLSearchParams({callback_url: redirect.href, redirect_uri: redirect.href, state, code_challenge: encoded(new Uint8Array(digest)), code_challenge_method: "S256", key_label: "Browsermate", limit: "1.00", expiration: "never"}).toString();
     if (signal.aborted) throw new Error("Sign-in canceled.");
     let callback;
     let abort;
@@ -118,27 +120,92 @@ globalThis.BrowsermateRouter = (() => {
   }
   function modelsFrom(data) {
     return (Array.isArray(data) ? data : []).flatMap(m => {
-      if (!m || typeof m.id !== "string" || !/^[\w.-]+\/[\w.:-]+$/.test(m.id) || m.id.startsWith("openrouter/") || !m.architecture?.input_modalities?.includes("text") || !m.architecture?.output_modalities?.includes("text")) return [];
+      if (!m || typeof m.id !== "string" || !/^[\w.-]+\/[\w.:-]+$/.test(m.id) || (m.id.startsWith("openrouter/") && m.id !== "openrouter/free") || !m.architecture?.input_modalities?.includes("text") || !m.architecture?.output_modalities?.includes("text")) return [];
       const pricing = Object.fromEntries(Object.entries(m.pricing || {}).filter(([,v]) => v != null && String(v).trim() !== ""));
       const known = ["prompt", "completion"].every(k => k in pricing && Number.isFinite(Number(pricing[k])) && Number(pricing[k]) >= 0);
       if (!known) return [];
       const params = Array.isArray(m.supported_parameters) ? m.supported_parameters : [];
       const free = Object.values(pricing).every(v => Number(v) === 0);
       const name = String(m.name || m.id).slice(0,150);
-      return [{id:m.id,name,free,image:m.architecture.input_modalities.includes("image"),structured:params.includes("structured_outputs"),reasoning:params.includes("reasoning"),inputRate:Number(pricing.prompt)*1e6,outputRate:Number(pricing.completion)*1e6}];
+      return [{id:m.id,name,free,optionalThinking:m.reasoning?.default_enabled === false && !m.reasoning?.mandatory,image:m.architecture.input_modalities.includes("image"),structured:params.includes("structured_outputs"),jsonMode:params.includes("response_format"),reasoning:params.includes("reasoning"),inputRate:Number(pricing.prompt)*1e6,outputRate:Number(pricing.completion)*1e6}];
     }).sort((a,b)=>Number(b.free)-Number(a.free)||a.name.localeCompare(b.name)).slice(0,750);
   }
-  async function listModels(signal) {
-    const r = await request(API + "/models", {redirect:"error", credentials:"omit", signal}, {stage:"Model list"});
-    const models = modelsFrom((await responseJSON(r,{stage:"Model list"})).data);
-    if (!models.length) throw new Error("OpenRouter did not return compatible models.");
-    return models;
+  function endpointModel(model, data) {
+    const endpoints = (Array.isArray(data?.endpoints) ? data.endpoints : []).filter(e => {
+      const prices = e.pricing || {};
+      return e.status === 0 && typeof e.tag === "string" && e.tag.length > 0 &&
+        ["prompt","completion"].every(k => prices[k] != null && String(prices[k]).trim() !== "" && Number(prices[k]) === 0) &&
+        Object.entries(prices).every(([k,v]) => k === "discount" || v == null || Number(v) === 0) &&
+        Array.isArray(e.supported_parameters) && e.supported_parameters.includes("max_tokens");
+    }).map(e => ({tag:e.tag,structured:e.supported_parameters.includes("structured_outputs"),jsonMode:e.supported_parameters.includes("response_format"),reasoning:e.supported_parameters.includes("reasoning"),maxTokens:Number(e.max_completion_tokens)>0 ? Math.floor(Number(e.max_completion_tokens)) : 8192}));
+    if (!endpoints.length) return null;
+    return {...model,endpoints,jsonMode:model.jsonMode && endpoints.some(e=>e.jsonMode),structured:model.structured && endpoints.some(e=>e.structured),reasoning:model.reasoning && endpoints.some(e=>e.reasoning)};
+  }
+  async function listModels(signal, key = "") {
+    const options = {cache:"no-store", redirect:"error", credentials:"omit", signal, headers:key ? {Authorization:"Bearer "+key} : {}};
+    const r = await request(API + "/models", options, {stage:"Model list"}, [key]);
+    const models = modelsFrom((await responseJSON(r,{stage:"Model list"},[key])).data).filter(m=>m.free);
+    if (!models.length) throw new Error("OpenRouter did not return compatible free models.");
+    // This virtual route has no fixed provider tag. Never substitute it for a selected model.
+    const route = models.find(m=>m.id==="openrouter/free");
+    const results = new Array(models.length); let index = 0, failed = 0, firstError;
+    // Metadata only: never send test prompts or silently spend inference quota.
+    await Promise.all(Array.from({length:Math.min(4,models.length)},async()=>{
+      while(index < models.length && !signal?.aborted) {
+        const i=index++, model=models[i], context={stage:"Model availability",model:model.id};
+        if (model === route) {
+          results[i] = {...route, name:"Free Router (automatic)", reasoning:false};
+          continue;
+        }
+        const probe = new AbortController();
+        const cancel = () => probe.abort();
+        signal?.addEventListener("abort", cancel, {once:true});
+        const timer = setTimeout(cancel, 5000);
+        try {
+          const response=await request(API+"/models/"+model.id+"/endpoints",{...options,signal:probe.signal},context,[key]);
+          results[i]=endpointModel(model,(await responseJSON(response,context,[key])).data);
+        } catch(error) {
+          if(signal?.aborted) return;
+          failed++;
+          firstError ||= probe.signal.aborted ? new Error("Provider checks timed out.") : error;
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+        }
+      }
+    }));
+    const available=results.filter(Boolean);
+    if (signal?.aborted) {
+      if (!available.length) throw new Error("Model availability check timed out. Refresh the list to try again.");
+      failed = models.length - results.filter(item => item !== undefined).length;
+    }
+    if (!available.length && firstError) throw firstError;
+    const offline = models.filter((m,i)=>m.image && results[i]===null).map(m=>m.name.replace(/ *\(free\)$/i,""));
+    catalogNote = `${available.length} free options. ` +
+      (failed ? `${failed} could not be checked. ` : "") +
+      (offline.length ? "No active free image provider for " + offline.join(", ") + "." : "Free quotas apply.");
+    return available;
+  }
+  function availableModels(models) {
+    return models.filter(m=>m.free && !(unavailable.get(m.id)>Date.now()));
+  }
+  function markUnavailable(error, model) {
+    const d=error.diagnostic, code=Number(d?.code) || d?.http_status;
+    if (!model || d?.stage!=="AI request" || !([404,502,503].includes(code) || (code===429 && d.limit_source==="upstream_provider_shared_pool"))) return false;
+    const retry=d["retry-after"], seconds=Number(retry);
+    const until=retry && Number.isFinite(seconds) ? Date.now()+seconds*1000 : Date.parse(retry);
+    const expires=Math.max(Date.now()+5*60*1000,Number.isFinite(until)?until:0);
+    unavailable.set(model.id,expires);
+    d.model_hidden_until=new Date(expires).toISOString();
+    error.message += " This model is temporarily hidden. Open Settings to choose another free model.";
+    return true;
   }
   function validateModel(model, input, allowPaid) {
     if (!model) throw new Error("Choose an OpenRouter model in Settings first.");
-    if (!model.free && !allowPaid) throw new Error("Paid OpenRouter models are disabled.");
+    if (!model.free) throw new Error("Paid OpenRouter models are disabled. Choose a free model.");
+    if (unavailable.get(model.id)>Date.now()) throw new Error("This model is temporarily unavailable. Open Settings and choose another free model.");
     if (input.image && !model.image) throw new Error("This model does not accept screenshots. Pick a vision model or turn off Include screenshot.");
-    if (input.mode === "act" && !model.structured) throw new Error("This model supports questions but not reliable task actions. Pick a model labeled Tasks.");
+    if (input.mode === "act" && !model.structured && !model.jsonMode) throw new Error("This model supports questions but not reliable task actions. Pick a model labeled Tasks.");
   }
   function buildRequest(model, input, allowPaid) {
     validateModel(model,input,allowPaid);
@@ -149,10 +216,18 @@ globalThis.BrowsermateRouter = (() => {
     const body = {model:model.id,stream:input.mode==="answer",max_tokens:input.deep?8192:4096,
       messages:[{role:"system",content:gemini.systemInstruction.parts[0].text},{role:"user",content}],
       provider:{allow_fallbacks:false,require_parameters:true}};
-    if (model.reasoning) body.reasoning={effort:input.deep?"high":"low",exclude:true};
+    if (model.reasoning && (input.deep || !model.optionalThinking)) body.reasoning={effort:input.deep?"high":"low",exclude:true};
+    if (input.image && !input.deep) body.provider.sort="latency";
+    if (model.endpoints) {
+      const endpoints=model.endpoints.filter(e=>input.mode!=="act" || (model.structured ? e.structured : e.jsonMode));
+      if (!endpoints.length) throw new Error("No active free provider supports this request. Refresh the model list.");
+      body.provider.only=[...new Set(endpoints.map(e=>e.tag))];
+      body.max_tokens=Math.min(body.max_tokens,...endpoints.map(e=>e.maxTokens));
+      if (!endpoints.every(e=>e.reasoning)) delete body.reasoning;
+    }
     if (model.free) body.provider.max_price={prompt:0,completion:0,request:0,image:0};
-    if (input.mode==="act") body.response_format={type:"json_schema",json_schema:{name:"browser_action",strict:true,schema:{
-      type:"object",properties:{action:{type:"string",enum:sourceActionNames()},target:{type:"string"},text:{type:"string"},note:{type:"string"},confirm:{type:"boolean"}},
+    if (input.mode==="act") body.response_format=!model.structured ? {type:"json_object"} : {type:"json_schema",json_schema:{name:"browser_action",strict:true,schema:{
+      type:"object",properties:{action:{type:"string",enum:input.planOnly?["plan","ask_user"]:sourceActionNames()},target:{type:"string"},text:{type:"string"},note:{type:"string"},confirm:{type:"boolean"}},
       required:["action","target","text","note","confirm"],additionalProperties:false}}};
     return body;
   }
@@ -190,8 +265,15 @@ globalThis.BrowsermateRouter = (() => {
       } finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
     } else consume(await responseJSON(response,context,secrets));
     if (!answer.trim() || (finish && finish!=="stop")) throw failure(response,{error:{code:"incomplete_response",message:`Response did not complete. Finish reason: ${finish||"not supplied"}. No browser action was taken.`}},context,secrets);
-    if (input.mode==="act") {try{return {action:JSON.parse(answer),usage};}catch{throw new Error("The model returned an invalid action. No action was taken.");}}
+    if (input.mode==="act") {
+      try {
+        const action = JSON.parse(answer);
+        if (!action || typeof action.confirm !== "boolean" || !BrowsermatePolicy.ACTIONS.has(action.action) ||
+            !["target","text","note"].every(key => typeof action[key] === "string")) throw new Error();
+        return {action,usage};
+      } catch { throw new Error("The model returned an invalid action. No action was taken."); }
+    }
     return {text:answer,usage};
   }
-  return {signIn,listModels,modelsFrom,validateModel,buildRequest,call};
+  return {signIn,listModels,modelsFrom,endpointModel,availableModels,markUnavailable,catalogNote:()=>catalogNote,validateModel,buildRequest,call};
 })();

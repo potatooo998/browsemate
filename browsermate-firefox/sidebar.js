@@ -3,19 +3,24 @@
   const $ = id => document.getElementById(id);
   let mode = "answer", currentState = null, windowId, connected = false, pendingCommand = false, testing = false;
   let renderedLog = "", renderedChats = "", pendingToggle = false, catalog = [], catalogLoading = false, loginPending = false;
+  let catalogGeneration = 0, catalogMessage = "", lastCheck = 0;
   let localError = "", localStatus = "Connecting to the Firefox extension…";
   function feedback() {
     let message = localError || localStatus || currentState?.status || "Ready when you are";
     if (!localError && !localStatus && currentState?.running && currentState.startedAt) message += ` · ${Math.max(0, Math.floor((Date.now() - currentState.startedAt) / 1000))}s elapsed`;
     $("feedback").textContent = message;
     $("feedback").classList.toggle("error", !!localError || !!currentState?.error);
-    $("status").textContent = message;
+    document.body.classList.toggle("running", !!currentState?.running);
     document.body.classList.toggle("working", !!currentState?.running || pendingCommand || testing);
   }
   function showDiagnostic(details) {
     if(!details)return;
     const report=JSON.stringify({app:"Browsermate",version:browser.runtime.getManifest().version,...details},null,2);
-    if($("error-report").value!==report){$("error-report").value=report;$("error-copy-status").textContent="";$("error-details").open=true;}
+    if ($("error-report").value !== report) {
+      $("error-details").open = false;
+      $("error-report").value = report;
+      $("error-copy-status").textContent = "";
+    }
     $("error-details").hidden=false;
   }
   function report(error) {
@@ -24,7 +29,7 @@
     feedback();
   }
   function controls() {
-    const busy = currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy || currentState?.chatgptBusy;
+    const busy = currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy;
     const paused = currentState?.enabled === false;
     const power = $("power");
     power.textContent = paused ? "Resume" : "Pause";
@@ -34,23 +39,17 @@
     $("stop").disabled = !currentState?.running;
     $("save-settings").disabled = !connected || busy || paused;
     $("forget-key").disabled = !connected || busy;
+    $("forget-key").hidden = !currentState?.hasKey && currentState?.keyring?.gemini !== "retry";
     $("provider").disabled = !connected || busy;
-    $("router-save").disabled = !connected || busy || paused;
-    $("router-refresh").disabled = !connected || busy || paused || catalogLoading;
+    $("router-save").disabled = !connected || busy || paused || !$("router-model").value;
+    $("router-refresh").disabled = !connected || busy || paused || catalogLoading || !currentState?.routerConnected;
+    $("router-signin").textContent = currentState?.routerConnected ? "Reconnect" : "Sign in to OpenRouter";
     $("router-signin").disabled = !connected || busy || paused;
     $("router-signout").disabled = !!currentState?.running;
-    $("router-signout").hidden = !currentState?.routerConnected;
-    $("chatgpt-signin").disabled = !connected || busy || paused;
-    $("chatgpt-fresh").disabled = !connected || busy || paused;
-    $("chatgpt-check").disabled = !connected || busy || paused;
-    $("chatgpt-signin").textContent = currentState?.chatgptConnected ? "Switch ChatGPT account" : "Continue with ChatGPT";
-    $("chatgpt-signout").disabled = !!busy;
-    $("chatgpt-signout").hidden = !currentState?.chatgptConnected;
+    $("router-signout").hidden = !currentState?.routerConnected && currentState?.keyring?.openrouter !== "retry";
     $("choose-page").disabled = !connected || busy;
     $("use-page").disabled = !connected || busy;
-    $("chatgpt-model").disabled = !!busy || paused || !currentState?.chatgptConnected;
-    $("chatgpt-refresh").disabled = !connected || busy || paused || !currentState?.chatgptConnected;
-    $("cancel-signin").hidden = !(loginPending || currentState?.routerBusy || currentState?.chatgptBusy);
+    $("cancel-signin").hidden = !(loginPending || currentState?.routerBusy);
   }
   window.addEventListener("error", event => report(new Error(`Interface error: ${event.message}. Reload Browsermate in about:debugging.`)));
   window.addEventListener("unhandledrejection", event => { event.preventDefault(); report(event.reason || new Error("The extension could not complete the request.")); });
@@ -73,46 +72,105 @@
       return result;
     } finally { clearTimeout(timeout); }
   }
+  function displayAnswer(container, text) {
+    const pieces = text.split(/^`{3}(?:[\w.+#-]+)?[ \t]*\r?$/gm);
+    container.replaceChildren(...pieces.map((piece, index) => {
+      if (index % 2 === 0) return document.createTextNode(piece);
+      const code = document.createElement("pre");
+      code.textContent = piece.replace(/^\r?\n|\r?\n$/g, "");
+      return code;
+    }));
+  }
+  async function copyAnswer(button, text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch { button.textContent = "Copy failed"; }
+    setTimeout(() => { button.textContent = "Copy"; }, 1600);
+  }
+  function reveal(element) {
+    const main = document.querySelector("main");
+    if (main.scrollHeight <= main.clientHeight) {
+      element.scrollIntoView({block:"nearest"});
+      return;
+    }
+    main.scrollTop += element.getBoundingClientRect().top - main.getBoundingClientRect().top - 6;
+  }
   function render(state) {
     if (!state) { report(new Error("The extension returned no status. Reload Browsermate.")); return; }
-    const firstAnswer = !currentState?.answer && !!state.answer;
+    const newTurn = currentState?.turnId !== state.turnId;
+    const review = state.pending && !currentState?.pending;
+    const finished = currentState?.running && !state.running;
     const answerChanged = currentState?.answer !== state.answer;
     const scroller = document.querySelector("main");
     const followOutput = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 28;
     const changedProvider = currentState?.provider !== state.provider;
-    const changedModel = currentState?.routerModel !== state.routerModel || currentState?.routerPaid !== state.routerPaid;
+    const changedModel = currentState?.routerModel !== state.routerModel ;
+    const catalogChanged = currentState?.routerCatalogRevision !== state.routerCatalogRevision ||
+      currentState?.routerConnected !== state.routerConnected || currentState?.enabled !== state.enabled;
     currentState = state;
     showDiagnostic(state.lastError);
     $("provider").value = state.provider || "gemini";
+    $("provider").options[0].textContent = state.hasKey ? "Google Gemini · Connected" : "Google Gemini · API key";
+    $("provider").options[1].textContent = state.routerConnected ? "OpenRouter · Connected" : "OpenRouter · Account sign-in";
+    $("api-key").placeholder = state.hasKey ? "Connected · Leave blank to keep key" : "Paste your key";
+    if (changedProvider || state.provider !== "gemini") $("api-key").value = "";
+    const storage = state.keyring?.[state.provider];
+    $("connection-note").textContent = storage === "saved" ?
+      "Saved in your Linux keyring until you disconnect." :
+      storage === "retry" ? "Key removal incomplete. Retry Disconnect." :
+      storage === "session" ? "Keyring unavailable. This login is only in memory. Unlock the keyring and save again." :
+      storage === "unavailable" ? "Desktop keyring unavailable. Check the helper or unlock your keyring, then reload Browsermate." :
+      "This connection will be saved in your Linux keyring.";
     $("gemini-settings").hidden = state.provider !== "gemini";
-    $("chatgpt-settings").hidden = state.provider !== "chatgpt";
     $("router-settings").hidden = state.provider !== "openrouter";
-    if (changedProvider || changedModel) {
-      $("router-paid").checked = state.routerPaid === true;
-      renderCatalog(state.routerModel);
-    }
+    if (changedModel && !catalogChanged && !changedProvider) renderCatalog(state.routerModel);
     localError = "";
     if (!pendingCommand && !testing) localStatus = "";
     feedback(); controls();
-    if (answerChanged) $("answer").textContent = state.answer;
-    if ($("question-echo").textContent !== state.question) $("question-echo").textContent = state.question || "";
+    if (catalogChanged || changedProvider) {
+      catalogGeneration++;
+      catalogLoading = false;
+      catalog = [];
+      catalogMessage = "";
+      renderCatalog(state.routerModel);
+      if (state.provider === "openrouter" && state.enabled && state.routerConnected) loadCatalog();
+    }
     const chats = state.chats || [];
-    const chatKey = chats.map(chat => chat.id).join(",");
+    const previous = chats.filter(chat => chat.id !== state.turnId);
+    const chatKey = previous.map(chat => chat.id).join(",");
     $("chat-history").hidden = !chats.length;
     if (chatKey !== renderedChats) {
       renderedChats = chatKey;
-      $("chat-entries").replaceChildren(...chats.slice().reverse().map(chat => {
+      $("chat-entries").replaceChildren(...previous.map(chat => {
         const row = document.createElement("li");
         const prompt = document.createElement("strong");
         prompt.textContent = chat.question;
-        const answer = document.createElement("p");
-        answer.textContent = chat.answer;
-        row.append(prompt, answer);
+        const answer = document.createElement("div");
+        answer.className = "reply";
+        displayAnswer(answer, chat.answer);
+        const copy = document.createElement("button");
+        copy.className = "small";
+        copy.textContent = "Copy";
+        copy.onclick = () => copyAnswer(copy, chat.answer);
+        row.append(prompt, answer, copy);
         return row;
       }));
     }
-    $("result").hidden = !state.answer;
+    if (answerChanged || finished || newTurn) {
+      if (state.running) $("answer").textContent = state.answer;
+      else displayAnswer($("answer"), state.answer || "");
+    }
+    if ($("question-echo").textContent !== state.question) $("question-echo").textContent = state.question || "";
+    const notice = $("task-notice");
+    const noticeChanged = notice.textContent !== (state.taskNotice || "");
+    if (noticeChanged) notice.textContent = state.taskNotice || "";
+    notice.hidden = !state.taskNotice;
+    $("result").hidden = !state.question;
+    $("copy").hidden = !state.answer || state.running;
+    document.body.classList.toggle("answered", !!state.question || !!chats.length);
     $("approval").hidden = !state.pending;
+    document.body.classList.toggle("reviewing", !!state.pending);
     if (state.pending) {
       $("approval-description").textContent = `${state.pending.description}\nTarget: ${state.pending.target}`;
       $("approval-text").textContent = state.pending.text;
@@ -124,16 +182,50 @@
       $("log").replaceChildren(...state.log.map(text => { const item = document.createElement("li"); item.textContent = text; return item; }));
     }
     $("usage").textContent = state.calls ? `${state.calls} AI call${state.calls === 1 ? "" : "s"} this task${state.tokens ? ` · ${state.tokens.toLocaleString()} tokens reported` : ""}` : "";
-    if (firstAnswer) $("result").scrollIntoView({block: "nearest"});
-    else if (answerChanged && state.answer && followOutput) scroller.scrollTop = scroller.scrollHeight;
+    if (review) reveal($("approval"));
+    else if (noticeChanged && state.taskNotice && $("settings").hidden && (finished || followOutput)) reveal(notice);
+    else if ($("settings").hidden && (newTurn || (followOutput && (answerChanged || finished)))) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
   }
   function setMode(value) {
     mode = value;
+    document.body.classList.toggle("acting", mode === "act");
     for (const name of ["answer", "act"]) { $(`${name}-mode`).classList.toggle("selected", name === mode); $(`${name}-mode`).setAttribute("aria-pressed", String(name === mode)); }
     $("review-label").hidden = mode !== "act";
-    $("start").replaceChildren(document.createTextNode(mode === "act" ? "Run task " : "Ask page "), Object.assign(document.createElement("span"), {textContent: "↗"}));
-    $("task").placeholder = mode === "act" ? "Search this site for wireless headphones…" : "Explain the question on this page…";
+    resizeComposer();
+    $("start").title = mode === "act" ? "Run task" : "Ask page";
+    $("start").setAttribute("aria-label", $("start").title);
+    $("task").placeholder = mode === "act" ? "Describe a task…" : "Ask about this page…";
+    renderCatalog(currentState?.routerModel);
+    if (mode === "act" && currentState?.provider === "openrouter" && currentState.routerConnected &&
+        !catalogLoading && !$("router-model").value) {
+      $("settings").hidden = false;
+      reveal($("router-model"));
+      loadCatalog();
+    }
   }
+  for (const suggestion of document.querySelectorAll("[data-prompt]")) {
+    suggestion.onclick = () => {
+      setMode("answer");
+      const task = $("task");
+      task.value = suggestion.dataset.prompt;
+      task.oninput();
+      task.focus();
+      task.setSelectionRange(task.value.length, task.value.length);
+    };
+  }
+  function resizeComposer() {
+    const task = $("task");
+    const scroller = document.querySelector("main");
+    const follow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 28;
+    document.body.classList.toggle("draft", !!task.value);
+    task.style.height = "auto";
+    task.style.height = task.scrollHeight + "px";
+    if (follow) scroller.scrollTop = scroller.scrollHeight;
+  }
+  $("task").oninput = resizeComposer;
+  window.addEventListener("resize", resizeComposer);
   $("copy-error").onclick=async()=>{
     try{await navigator.clipboard.writeText($("error-report").value);$("error-copy-status").textContent="Copied. Paste this report into the chat.";}
     catch{$("error-report").focus();$("error-report").select();$("error-copy-status").textContent="Copy permission unavailable. Press Ctrl+C to copy the selected report.";}
@@ -141,87 +233,105 @@
   $("answer-mode").onclick = () => setMode("answer");
   $("act-mode").onclick = () => setMode("act");
   function renderCatalog(selected = $("router-model").value) {
-    const models = catalog.filter(item => item.free || $("router-paid").checked);
+    const models = catalog.filter(item => item.free && (mode !== "act" || item.structured || item.jsonMode) && (!$("image").checked || item.image));
+    const priority = m => m.id === "openrouter/free" ? 0 : m.image ?
+      (m.id.startsWith("google/gemma") ? 2 : 1) : 3;
+    models.sort((a,b)=>priority(a)-priority(b));
     const select = $("router-model");
     const empty = document.createElement("option");
-    empty.value = ""; empty.textContent = models.length ? "Choose a model" : "No matching models loaded";
+    empty.value = "";
+    empty.textContent = models.length ? "Choose a model" : catalogLoading ? "Checking models…" :
+      !currentState?.routerConnected ? "Sign in to see models" : "No matching models";
+    const guidance = catalog.length && !models.length ?
+      " Try Ask about page with Screenshot off." : "";
+    $("router-catalog-status").textContent = !currentState?.routerConnected ?
+      "Sign in to load free models." : !currentState.enabled ? "Resume to load models." :
+      (catalogLoading ? "Checking OpenRouter for free models…" : catalogMessage) + guidance;
     select.replaceChildren(empty, ...models.map(model => {
       const option=document.createElement("option");
       option.value=model.id;
-      const caps=[model.structured?"Tasks":"Q&A",model.image?"Images":null].filter(Boolean).join(", ");
-      const rate=model.free?"Free":`$${model.inputRate.toPrecision(3)} input / $${model.outputRate.toPrecision(3)} output per 1M tokens`;
+      const caps=[model.structured?"Tasks":model.jsonMode?"Tasks (JSON)":"Q&A",model.image?"Images":null].filter(Boolean).join(", ");
+      const rate="Free";
       option.textContent=`${model.name} · ${caps} · ${rate}`;
       return option;
     }));
     select.value = models.some(model=>model.id===selected) ? selected : "";
+    select.disabled = !models.length;
+    $("route-note").hidden = select.value !== "openrouter/free";
+    controls();
   }
-  async function loadCatalog(refresh = false) {
-    if (catalogLoading || (catalog.length && !refresh)) return;
-    catalogLoading = true; controls();
-    try { catalog=(await send({type:"routerModels",refresh},15000)).models;renderCatalog(currentState?.routerModel); }
-    catch(error){report(error);}
-    finally{catalogLoading=false;controls();}
+  async function loadCatalog() {
+    if (catalogLoading || !currentState?.routerConnected || !currentState.enabled ||
+        currentState.provider !== "openrouter") return;
+    const generation = catalogGeneration;
+    catalogLoading = true;
+    renderCatalog();
+    try {
+      const result = await send({type:"routerModels"}, 35000);
+      if (generation !== catalogGeneration || result.canceled) return;
+      catalog = result.models;
+      if (result.stale) {
+        catalogMessage = (catalog.length ? "Showing the previous list. " : "Refresh failed. ") +
+          result.note + " Try Refresh list.";
+        if (result.diagnostic) showDiagnostic(result.diagnostic);
+      } else {
+        catalogMessage = "Checked at " + new Date().toLocaleTimeString() + ". " + result.note +
+          (catalog.length ? "" : " No eligible models right now. Recently unavailable models are temporarily hidden.");
+      }
+    } catch (error) {
+      if (generation !== catalogGeneration) return;
+      catalogMessage = (catalog.length ? "Showing the previous list. " : "") + error.message;
+    } finally {
+      if (generation === catalogGeneration) {
+        lastCheck = Date.now();
+        catalogLoading = false;
+        renderCatalog($("router-model").value || currentState.routerModel);
+      }
+    }
   }
+  function refreshVisibleCatalog() {
+    if (!document.hidden && !$("settings").hidden && !currentState?.running &&
+        !currentState?.routerBusy && Date.now() - lastCheck >= 300000) loadCatalog();
+  }
+  setInterval(refreshVisibleCatalog, 30000);
+  document.addEventListener("visibilitychange", refreshVisibleCatalog);
   $("provider").onchange = async () => {
     try {
       const result=await send({type:"setProvider",provider:$("provider").value});
       render(result.state);
-      if(result.state.provider==="openrouter") await loadCatalog();
-      if(result.state.provider==="chatgpt" && result.state.chatgptConnected) await refreshChatGPTModels();
     } catch(error){$("provider").value=currentState?.provider||"gemini";report(error);}
   };
   $("router-signin").onclick = async () => {
     loginPending=true; localError=""; localStatus="Finish signing in on OpenRouter…"; controls(); feedback();
-    try { render((await send({type:"routerSignIn"},300000)).state);await loadCatalog(); }
+    try { render((await send({type:"routerSignIn"},300000)).state); }
     catch(error){report(error);}
     finally {loginPending=false;localStatus="";controls();feedback();}
   };
-  $("router-signout").onclick=async()=>{try{render((await send({type:"routerSignOut"})).state);}catch(error){report(error);}};
-  $("router-paid").onchange=()=>renderCatalog();
-  $("router-refresh").onclick=()=>loadCatalog(true);
+  $("router-signout").onclick=async()=>{try{render((await send({type:"routerSignOut"},30000)).state);}catch(error){report(error);}};
+  $("image").onchange=()=>{
+    renderCatalog($("router-model").value || currentState?.routerModel);
+    if ($("image").checked && currentState?.provider==="openrouter" && !$("router-model").value) {
+      $("settings").hidden=false;
+      reveal($("router-model"));
+      loadCatalog();
+    }
+  };
+  $("router-model").onchange = () => {
+    $("route-note").hidden = $("router-model").value !== "openrouter/free";
+    controls();
+  };
+  $("router-refresh").onclick=()=>loadCatalog();
   $("router-save").onclick=async()=>{
-    try{render((await send({type:"routerSave",model:$("router-model").value,paid:$("router-paid").checked})).state);$("settings").hidden=true;$("task").focus();}
+    try{render((await send({type:"routerSave",model:$("router-model").value,mode,image:$("image").checked})).state);$("settings").hidden=true;$("task").focus();}
     catch(error){report(error);}
   };
-  const hasCredential = state => state?.provider === "chatgpt" ? state.chatgptConnected : state?.provider === "openrouter" ? state.routerConnected : state?.hasKey;
-  function showChatGPTModels(result) {
-    const empty=document.createElement("option"); empty.value=""; empty.textContent="Choose a model";
-    $("chatgpt-model").replaceChildren(empty,...(result.models||[]).map(m=>{const o=document.createElement("option");o.value=m.id;o.textContent=m.name;return o;}));
-    $("chatgpt-model").value=result.state.chatgptModel||"";
-    render(result.state);
-  }
-  const signInChatGPT = async (fresh=false)=>{
-    loginPending=true; localError="";localStatus="Finish signing in on ChatGPT…";controls();feedback();
-    try {
-      if(!await browser.permissions.request({permissions:["nativeMessaging"]}))throw new Error("Firefox did not allow Browsermate to use its ChatGPT helper.");
-      showChatGPTModels(await send({type:"chatgptSignIn",newAccount:fresh||currentState?.chatgptConnected===true},300000));
-    } catch(error){report(error);}
-    finally{loginPending=false;localStatus="";controls();feedback();}
-  };
-  async function refreshChatGPTModels(){
-    loginPending=true;localError="";localStatus="Loading your ChatGPT models…";controls();feedback();
-    try{showChatGPTModels(await send({type:"chatgptModels"},105000));}
-    catch(error){report(error);}
-    finally{loginPending=false;localStatus="";controls();feedback();}
-  }
-  $("chatgpt-refresh").onclick=refreshChatGPTModels;
+  const hasCredential = state => state?.provider === "openrouter" ? state.routerConnected : state?.hasKey;
   $("cancel-signin").onclick=()=>send({type:"cancelSignIn"}).catch(report);
-  $("chatgpt-signin").onclick=()=>signInChatGPT();
-  $("chatgpt-fresh").onclick=()=>signInChatGPT(true);
-  $("chatgpt-check").onclick=async()=>{
-    loginPending=true;localError="";localStatus="Checking OpenAI connectivity from the Firefox helper…";controls();feedback();
-    try{
-      if(!await browser.permissions.request({permissions:["nativeMessaging"]}))throw new Error("Firefox did not allow the helper.");
-      render((await send({type:"chatgptConnectivity"},16000)).state);
-    }catch(error){report(error);}
-    finally{loginPending=false;localStatus="";controls();feedback();}
-  };
-  $("chatgpt-signout").onclick=async()=>{try{showChatGPTModels(await send({type:"chatgptSignOut"}));}catch(error){report(error);}};
-  $("chatgpt-model").onchange=async()=>{if(!$("chatgpt-model").value)return;try{showChatGPTModels(await send({type:"chatgptSelect",model:$("chatgpt-model").value}));}catch(error){report(error);}};
 
   $("settings-toggle").onclick = () => {
     $("settings").hidden = !$("settings").hidden;
-    if (!$("settings").hidden) { $("settings").scrollIntoView({block: "start"}); if(currentState?.provider==="openrouter") loadCatalog(); }
+    if ($("settings").hidden) { const main=document.querySelector("main"); main.scrollTop=main.scrollHeight; }
+    if (!$("settings").hidden) { reveal($("settings")); if(currentState?.provider==="openrouter") loadCatalog(); }
   };
   $("power").onclick = async () => {
     if (!connected || pendingToggle) return;
@@ -235,15 +345,21 @@
     try { render((await send({type: "clearChats"})).state); }
     catch (error) { report(error); }
   };
+  for (const preset of document.querySelectorAll("[data-vision-model]")) {
+    preset.onclick = () => {
+      $("model").value = preset.dataset.visionModel;
+      $("model").focus();
+    };
+  }
   $("save-settings").onclick = async () => {
     testing = true; localError = ""; localStatus = "Checking your API key and selected model…"; controls(); feedback();
     try {
-      const result = await send({type: "settings", key: $("api-key").value, model: $("model").value, testConnection: true}, 20000);
+      const result = await send({type: "settings", key: $("api-key").value, model: $("model").value, testConnection: true}, 35000);
       $("api-key").value = ""; $("settings").hidden = true; render(result.state);
     } catch (error) { report(error); }
     finally { testing = false; localStatus = ""; controls(); feedback(); }
   };
-  $("forget-key").onclick = async () => { try { render((await send({type: "settings", clearKey: true, model: $("model").value})).state); $("api-key").value = ""; } catch (error) { report(error); } };
+  $("forget-key").onclick = async () => { try { render((await send({type: "settings", clearKey: true},20000)).state); $("api-key").value = ""; } catch (error) { report(error); } };
   let targetRevision=0;
   function pageLabel(tab){
     try{const url=new URL(tab?.url);return ["http:","https:"].includes(url.protocol)?url.hostname:url.protocol==="about:"?"Firefox internal page / Reader View":url.protocol==="moz-extension:"?"Extension page":url.protocol==="file:"?"Local file":"Unsupported page";}
@@ -288,17 +404,27 @@
     if (!connected || pendingCommand || currentState?.running || currentState?.enabled === false) return;
     if (!hasCredential(currentState)) {
       $("settings").hidden=false;
-      if(currentState?.provider==="chatgpt"){$("chatgpt-signin").focus();report(new Error("Sign in to ChatGPT in Settings first."));}
-      else if(currentState?.provider==="openrouter"){$("router-signin").focus();report(new Error("Sign in to OpenRouter in Settings first."));}
+      if(currentState?.provider==="openrouter"){$("router-signin").focus();report(new Error("Sign in to OpenRouter in Settings first."));}
       else {$("api-key").focus();report(new Error("Add your API key in Settings, then click Save & test connection."));}
       return;
     }
     if (!$("task").value.trim()) { report(new Error("Type a question or task first.")); $("task").focus(); return; }
+    const draft = $("task").value;
+    const request = {type:"start", task:draft, mode, image:$("image").checked, deep:$("deep").checked, reviewAll:$("review-all").checked};
     pendingCommand = true; localError = ""; localStatus = "Starting your request…"; controls(); feedback();
     try {
       const tab=await currentPage();
       $("target-page").textContent="Page: "+pageLabel(tab);
-      const result = await send({type: "start", task: $("task").value, mode, windowId, tabId:tab?.id, image: $("image").checked, deep: $("deep").checked, reviewAll: $("review-all").checked});
+      const result = await send({...request, windowId, tabId:tab?.id});
+      if (result.ok) {
+        if ($("task").value === draft) $("task").value = "";
+        $("settings").hidden = true;
+        $("page-picker").hidden = true;
+        resizeComposer();
+        $("task").focus({preventScroll:true});
+        const main = document.querySelector("main");
+        main.scrollTop = main.scrollHeight;
+      }
       if (result.state) render(result.state);
     } catch (error) { report(error); }
     finally { pendingCommand = false; localStatus = ""; controls(); feedback(); }
@@ -306,21 +432,19 @@
   $("task").onkeydown = event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("start").click(); } };
   $("stop").onclick = () => send({type: "stop"}).catch(report);
   for (const [id, approved] of [["approve", true], ["decline", false]]) $(id).onclick = () => send({type: "approve", id: currentState?.pending?.id, approved}).catch(report);
-  $("copy").onclick = () => navigator.clipboard.writeText($("answer").textContent).catch(report);
+  $("copy").onclick = () => copyAnswer($("copy"), currentState.answer);
   browser.runtime.onMessage.addListener(message => { if (message.event === "state") render(message.state); });
   setInterval(feedback, 1000); // Local elapsed-time display only; no requests or capture.
   (async () => {
     try {
       windowId = (await browser.windows.getCurrent()).id;
-      const {state} = await send({type: "getState"});
+      const {state} = await send({type: "getState"},20000);
       connected = true; localStatus = "";
       $("model").value = state.model;
-      $("settings").hidden = !!hasCredential(state);
+      $("settings").hidden = !!hasCredential(state) && (state.provider !== "openrouter" || !!state.routerModel);
       $("version").textContent = `Browsermate ${browser.runtime.getManifest().version}`;
       render(state);
       await refreshTarget();
-      if(state.provider==="openrouter" && state.enabled) loadCatalog();
-      if(state.provider==="chatgpt" && state.chatgptConnected && state.enabled) await refreshChatGPTModels();
     } catch (error) { report(error); controls(); }
   })();
 })();

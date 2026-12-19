@@ -1,0 +1,5 @@
+/* Keep Chromium's document scroll restoration out of the panel's nested scrollers. */
+@media (min-height:411px) {
+  html { height:100%; overflow:clip }
+  body { position:fixed; inset:0 }
+}

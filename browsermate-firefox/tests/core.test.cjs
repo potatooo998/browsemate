@@ -99,7 +99,7 @@ test('invalid model JSON and blocked responses cannot produce actions', async ()
 });
 test('extension background does no capture or AI work at startup', async () => {
   const event=()=>({addListener(){}});
-  const browser={storage:{local:{get:async()=>({})}},runtime:{onMessage:event(),sendMessage:async()=>{},getURL:()=> 'moz-extension://test/'},tabs:{onActivated:event(),onRemoved:event(),executeScript:()=>assert.fail('background capture'),captureVisibleTab:()=>assert.fail('background screenshot')},browserAction:{onClicked:event()}};
+  const browser={storage:{local:{get:async()=>({provider:"gemini"})}},runtime:{onMessage:event(),sendMessage:async()=>{},getURL:()=> 'moz-extension://test/'},tabs:{onActivated:event(),onRemoved:event(),executeScript:()=>assert.fail('background capture'),captureVisibleTab:()=>assert.fail('background screenshot')},browserAction:{onClicked:event()}};
   const context=vm.createContext({browser,BrowsermatePolicy:policy,BrowsermateAI:{DEFAULT_MODEL:'test',call:()=>assert.fail('background AI')},setTimeout,clearTimeout,AbortController,DOMException,performance});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../background.js'),'utf8'),context);
   await new Promise(resolve=>setTimeout(resolve,20));
@@ -149,7 +149,7 @@ test('a direct playback task returns a verified status without an AI call or scr
   let listener, result, seenRun = false;
   const finished = new Promise(resolve => { result = resolve; });
   const browser = {
-    storage:{local:{get:async()=>({}),set:async()=>{}}},
+    storage:{local:{get:async()=>({provider:"gemini"}),set:async()=>{}}},
     runtime:{id:'fixture',getURL:n=>'moz-extension://fixture/'+n,onMessage:{addListener(fn){listener=fn;}},sendMessage:async m=>{if(m.state.running)seenRun=true; else if(seenRun)result(m.state.answer||m.state.status);;}},
     tabs:{onActivated:event,onRemoved:event,query:async()=>[{id:1,windowId:1,status:'complete',url}],captureVisibleTab:()=>assert.fail('unexpected screenshot'),
       executeScript:async(id,opts)=>opts.file ? [] : opts.code.includes('snapshot()') ? [{id:'current',url}] : opts.code.includes('playVisibleVideo("current")') ? ['playing'] : assert.fail('unexpected action')},
@@ -191,7 +191,7 @@ async function youtubeFixture(playback) {
   const finished=new Promise(resolve=>{resolveRun=resolve;});
   const navigations=[];
   const browser={
-    storage:{local:{get:async()=>({}),set:async()=>{}}},
+    storage:{local:{get:async()=>({provider:"gemini"}),set:async()=>{}}},
     runtime:{id:'fixture',getURL:n=>'moz-extension://fixture/'+n,onMessage:{addListener(fn){listener=fn;}},sendMessage:async ({state})=>{if(state.running)active=true;else if(active)resolveRun(state.answer||state.status);}},
     tabs:{onActivated:event,onRemoved:event,query:async()=>[{id:1,windowId:1,status:'complete',url}],
       update:async(id,change)=>{assert.equal(id,1);navigations.push(change.url);url=change.url;},
@@ -232,11 +232,11 @@ test('does not report playback when Firefox blocked it', async () => {
   assert.match(result.answer,/Firefox blocked playback/);
 });
 
-function sessionFixture({saved = {}, generate, query} = {}) {
+function sessionFixture({saved = {}, generate, query, timer=setTimeout} = {}) {
   const event = {addListener() {}}, writes = [];
   let calls = 0, reads = 0, listener, nextFinished;
   const browser = {
-    storage:{local:{get:async()=>saved,set:async x=>writes.push(JSON.parse(JSON.stringify(x)))}},
+    storage:{local:{get:async()=>({provider:"gemini",...saved}),set:async x=>writes.push(JSON.parse(JSON.stringify(x)))}},
     runtime:{id:'fixture',getURL:n=>'moz-extension://fixture/'+n,onMessage:{addListener(fn){listener=fn;}},
       sendMessage:async({state})=>{if(!state.running && nextFinished){const cb=nextFinished;nextFinished=null;cb();}}},
     tabs:{onActivated:event,onRemoved:event,query:query||(async()=>[{id:1,windowId:1,url:'https://example.test/',status:'complete'}]),
@@ -248,7 +248,7 @@ function sessionFixture({saved = {}, generate, query} = {}) {
     return generate ? generate(input, signal) : {text:'Answer: '+input.task};
   }};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../background.js'),'utf8'),
-    {browser,BrowsermatePolicy:policy,BrowsermateAI:ai,setTimeout,clearTimeout,AbortController,DOMException,performance,URL});
+    {browser,BrowsermatePolicy:policy,BrowsermateAI:ai,setTimeout:timer,clearTimeout,AbortController,DOMException,performance,URL});
   const send=(type,rest)=>listener({type,...rest},{id:browser.runtime.id,url:browser.runtime.getURL('sidebar.html')});
   return {send,writes,counts:()=>({calls,reads}),waitUntilIdle:()=>new Promise(resolve=>{nextFinished=resolve;})};
 }
@@ -299,7 +299,7 @@ test('pausing aborts an in-flight answer without saving it', async () => {
 
 function routerFixture(fetch) {
   const {webcrypto}=require("node:crypto");
-  const scope=vm.createContext({fetch,crypto:webcrypto,btoa,URL,URLSearchParams,TextEncoder,TextDecoder,BrowsermatePolicy:policy});
+  const scope=vm.createContext({fetch,AbortController,setTimeout,clearTimeout,crypto:webcrypto,btoa,URL,URLSearchParams,TextEncoder,TextDecoder,BrowsermatePolicy:policy});
   vm.runInContext(source,scope);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../openrouter.js'),'utf8'),scope);
   return scope.BrowsermateRouter;
@@ -328,6 +328,7 @@ test("OpenRouter account sign-in validates the callback and exchanges a PKCE cod
     assert.equal(authorization.origin,"https://openrouter.ai");
     assert.equal(authorization.searchParams.get("callback_url"),redirect);
     assert.equal(authorization.searchParams.get("limit"),"1.00");
+    assert.equal(authorization.searchParams.get("expiration"),"never");
     return redirect+"?code=mock-code&state="+authorization.searchParams.get("state");
   }};
   assert.equal(await router.signIn(identity,new AbortController().signal),"mock-account-key");
@@ -352,7 +353,7 @@ test("model selection blocks unwanted costs and unsupported screenshot or task m
   assert.equal(body.provider.max_price.completion,0);
   assert.equal(body.response_format.type,"json_schema");
   assert.equal(body.model,"vendor/free");
-  assert.equal(router.buildRequest(m("vendor/paid"),input,true).model,"vendor/paid");
+  assert.throws(()=>router.buildRequest(m("vendor/paid"),input,true),/Paid/);
 });
 test("OpenRouter sends only the selected model and streams answers without exposing the key in its URL", async () => {
   let calls=0, streamed="";
@@ -369,73 +370,9 @@ test("OpenRouter sends only the selected model and streams answers without expos
   assert.equal(answer.text,"Hello");assert.equal(streamed,answer.text);assert.equal(calls,1);
 });
 
-test("ChatGPT helper verifies signed identity, audience and nonce against the official issuer", async () => {
-  const {generateKeyPairSync,sign}=require("node:crypto");
-  const {verifiedIdentity}=require("../native/chatgpt-host.cjs");
-  const {privateKey,publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});
-  const jwk={...publicKey.export({format:"jwk"}),kid:"fixture",alg:"RS256",use:"sig"};
-  const make=(overrides={})=>{
-    const encode=x=>Buffer.from(JSON.stringify(x)).toString("base64url");
-    const payload=encode({iss:"https://auth.openai.com",aud:"oaiapp_fixture",sub:"fixture-user",nonce:"fixture-nonce",exp:Math.floor(Date.now()/1000)+30,...overrides});
-    const signed=encode({alg:"RS256",kid:"fixture"})+"."+payload;
-    return signed+"."+sign("RSA-SHA256",Buffer.from(signed),privateKey).toString("base64url");
-  };
-  const original=global.fetch;
-  global.fetch=async url=>{assert.equal(url,"https://auth.openai.com/.well-known/jwks.json");return new Response(JSON.stringify({keys:[jwk]}));};
-  try {
-    assert.deepEqual(await verifiedIdentity(make(),"oaiapp_fixture","fixture-nonce"),{sub:"fixture-user"});
-    await assert.rejects(verifiedIdentity(make({aud:"different"}),"oaiapp_fixture","fixture-nonce"),/did not match/);
-    await assert.rejects(verifiedIdentity(make(),"oaiapp_fixture","wrong-nonce"),/did not match/);
-    const [h,b]=make().split(".");
-    await assert.rejects(verifiedIdentity(h+"."+b+".invalid","oaiapp_fixture","fixture-nonce"),/signature/);
-  }finally{global.fetch=original;}
-});
-test("native helper only exposes account state and refuses inference when signed out", async () => {
-  const {spawn}=require("node:child_process");
-  const helper=spawn(process.execPath,[path.join(__dirname,"../native/chatgpt-host.cjs"),"/fixture/manifest.json","browsermate@local.invalid"],{stdio:["pipe","pipe","ignore"]});
-  let bytes=Buffer.alloc(0),current;
-  helper.stdout.on("data",chunk=>{bytes=Buffer.concat([bytes,chunk]);if(bytes.length>=4&&bytes.length>=4+bytes.readUInt32LE()){const size=bytes.readUInt32LE();const result=JSON.parse(bytes.subarray(4,4+size));bytes=bytes.subarray(4+size);current(result);}});
-  const send=obj=>new Promise((resolve,reject)=>{
-    const t=setTimeout(()=>reject(new Error("Native helper did not respond")),1500);
-    current=r=>{clearTimeout(t);resolve(r);};
-    const body=Buffer.from(JSON.stringify(obj)),head=Buffer.alloc(4);head.writeUInt32LE(body.length);
-    helper.stdin.write(Buffer.concat([head,body]));
-  });
-  try{
-    assert.deepEqual(await send({id:1,type:"status"}),{id:1,result:{connected:false}});
-    assert.match((await send({id:2,type:"models"})).error,/Sign in/);
-  }finally{helper.stdin.end();helper.kill();}
-});
-test("ChatGPT code-exchange errors identify the stage without exposing provider descriptions", async () => {
-  const {safeJson}=require("../native/chatgpt-host.cjs");
-  const original=global.fetch;
-  global.fetch=async (url,opts)=>{
-    assert.equal(opts.headers.Accept,"application/json");
-    return new Response(JSON.stringify({error:"invalid_grant",error_description:"secret synthetic authorization code"}),{status:400,headers:{"x-request-id":"req_1234abcd"}});
-  };
-  try {
-    await assert.rejects(safeJson("https://auth.openai.com/api/accounts/oauth/token",{},undefined,"ChatGPT code exchange"),err=>{
-      assert.match(err.message,/code exchange failed.*400.*invalid_grant/);
-      assert.match(err.message,/fresh code/);
-      assert.match(err.message,/req_1234abcd/);
-      assert.doesNotMatch(err.message,/secret synthetic/);
-      return true;
-    });
-  }finally{global.fetch=original;}
-});
-test("ChatGPT transport reports named network failures and refuses to forward credentials on redirects", async () => {
-  const {openaiFetch}=require("../native/chatgpt-host.cjs");
-  const original=global.fetch;
-  try {
-    const url="https://auth.openai.com/api/accounts/oauth/token";
-    global.fetch=async()=>{const e=new TypeError("fetch failed");e.cause={errors:[{code:"ENETUNREACH"},{code:"ETIMEDOUT"}]};throw e;};
-    await assert.rejects(openaiFetch(url,{},undefined,"ChatGPT code exchange"),/code exchange could not reach OpenAI \(ENETUNREACH\)/);
-    let calls=0;
-    global.fetch=async(u,opts)=>{calls++;assert.equal(opts.redirect,"manual");return new Response("",{status:307,headers:{Location:"https://example.test/"}});};
-    await assert.rejects(openaiFetch(url,{},undefined,"ChatGPT code exchange"),/unexpected redirect.*307/);
-    assert.equal(calls,1);
-  }finally{global.fetch=original;}
-});
+
+
+
 
 test("canceling a pending OpenRouter window releases the attempt and ignores a late callback", async () => {
   const router=routerFixture(async()=>assert.fail("canceled code must not be exchanged"));
@@ -449,54 +386,8 @@ test("canceling a pending OpenRouter window releases the attempt and ignores a l
   await assert.rejects(result,/canceled/);
   finish();await new Promise(r=>setImmediate(r));
 });
-test("ChatGPT requests use the plan route input array and optionally images or structured actions", () => {
-  const {responseBody}=require("../native/chatgpt-host.cjs");
-  const base={model:"test-model",instructions:"Follow instructions",prompt:"Read this page"};
-  const text=responseBody(base);
-  assert.equal(text.stream,true);assert.equal(text.store,false);
-  assert.equal(text.input[0].role,"user");
-  assert.deepEqual(text.input[0].content,[{type:"input_text",text:base.prompt}]);
-  assert.equal(text.text,undefined);
-  const act=responseBody({...base,mode:"act",image:"data:image/jpeg;base64,YQ=="});
-  assert.equal(act.input[0].content[1].type,"input_image");
-  assert.equal(act.text.format.type,"json_schema");
-  assert.deepEqual(new Set(act.text.format.schema.properties.action.enum),policy.ACTIONS);
-  assert.throws(()=>responseBody({...base,image:"https://example.test/private-image"}),/invalid/);
-});
-test("ChatGPT can refresh models after a model-list failure without another sign-in", async () => {
-  const calls=[],event={addListener(){}};let listener,failed=false;
-  const browser={storage:{local:{get:async()=>({}),set:async()=>{}}},
-    runtime:{id:"fixture",getURL:n=>"moz-extension://fixture/"+n,onMessage:{addListener(fn){listener=fn;}},sendMessage:async()=>{}},
-    tabs:{onActivated:event,onRemoved:event},browserAction:{onClicked:event}};
-  const helper={call:async(type)=>{calls.push(type);if(type==="models"){if(!failed){failed=true;throw Error("Temporary model-list failure");}return {models:[{id:"account-model",name:"My model"}]};}return {connected:true};}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),{browser,BrowsermatePolicy:policy,BrowsermateAI:{DEFAULT_MODEL:"test"},BrowsermateChatGPT:helper,setTimeout,clearTimeout,AbortController});
-  const send=type=>listener({type},{id:browser.runtime.id,url:browser.runtime.getURL("sidebar.html")});
-  assert.match((await send("chatgptSignIn")).error,/model-list failure/);
-  assert.equal((await send("getState")).state.chatgptBusy,false);
-  const result=await send("chatgptModels");
-  assert.equal(result.state.chatgptConnected,true);
-  assert.equal(result.models[0].id,"account-model");
-  assert.deepEqual(calls,["signIn","models","status","models"]);
-});
 
-test("ChatGPT bridge streams questions but returns parsed actions only after the helper completes", async () => {
-  let receive,mode="answer";const sent=[];
-  const port={onMessage:{addListener(fn){receive=fn;}},onDisconnect:{addListener(){}},postMessage(req){
-    sent.push(req);
-    const text=mode==="answer"?"Visible answer":JSON.stringify({action:"done",target:"",text:"Completed",note:"",confirm:false});
-    queueMicrotask(()=>{receive({id:req.id,delta:text});receive({id:req.id,result:{text,usage:{totalTokenCount:7}}});});
-  }};
-  const scope=vm.createContext({browser:{runtime:{connectNative:()=>port}},BrowsermateAI:provider(()=>assert.fail("unexpected network")),TextEncoder,setTimeout,clearTimeout});
-  vm.runInContext(fs.readFileSync(path.join(__dirname,"../chatgpt.js"),"utf8"),scope);
-  let streamed="";
-  const result=await scope.BrowsermateChatGPT.answer(null,"account-model",{mode,task:"Explain",snapshot},new AbortController().signal,t=>{streamed+=t;});
-  assert.equal(result.text,streamed);assert.equal(streamed,"Visible answer");
-  mode="act";
-  const action=await scope.BrowsermateChatGPT.answer(null,"account-model",{mode,task:"Read page",snapshot,image:"data:image/jpeg;base64,YQ=="},new AbortController().signal,()=>assert.fail("action JSON must not be streamed to the answer"));
-  assert.equal(action.action.action,"done");assert.equal(action.usage.totalTokenCount,7);
-  assert.equal(sent[1].image,"data:image/jpeg;base64,YQ==");
-  assert.equal(sent[1].mode,"act");
-});
+
 
 test("OpenRouter 429 preserves actionable diagnostics and redacts credentials and supplied text",async()=>{
   let calls=0;
@@ -562,4 +453,400 @@ test("unsupported page diagnostics identify the selected tab without copying its
   assert.equal(result.diagnostic.stage,"Page selection");assert.equal(result.diagnostic.page_scheme,"about:");
   assert.equal(result.diagnostic.tab_id,2);assert.match(result.error,/Choose page/);
   assert(!JSON.stringify(result.diagnostic).includes("private.test"));assert.deepEqual(f.counts(),{calls:0,reads:0});
+});
+
+test("free catalog requires active free providers and never performs inference probes", async () => {
+  const requests=[];
+  const active={status:0,tag:"fixture",pricing:{prompt:"0",completion:"0"},supported_parameters:["max_tokens","structured_outputs"],max_completion_tokens:2048};
+  const router=routerFixture(async(url,options)=>{
+    requests.push(url);assert.equal(options.body,undefined);
+    assert.equal(options.headers.Authorization,"Bearer fixture-key");
+    if(url.endsWith("/models"))return Response.json({data:["good","inactive","paid-endpoint","empty","broken"].map(id=>modelFixture("vendor/"+id,"0")).concat(modelFixture("vendor/paid","0.01"))});
+    if(url.includes("/broken/"))return new Response("Unavailable",{status:503});
+    const endpoint=url.includes("/inactive/")?{...active,status:1}:url.includes("/paid-endpoint/")?{...active,pricing:{prompt:"0.01",completion:"0"}}:active;
+    return Response.json({data:{endpoints:url.includes("/empty/")?[]:[endpoint]}});
+  });
+  const models=await router.listModels(new AbortController().signal,"fixture-key");
+  assert.deepEqual(Array.from(models,m=>m.id),["vendor/good"]);
+  assert.equal(requests.length,6);assert.ok(requests.every(url=>!url.includes("/chat/completions")));
+  assert.match(router.catalogNote(),/1 could not be checked/);
+  const body=router.buildRequest(models[0],{mode:"act",task:"Test",snapshot});
+  assert.equal(body.max_tokens,2048);assert.deepEqual(Array.from(body.provider.only),["fixture"]);
+});
+
+test("task capability must be supported by an active free endpoint", () => {
+  const router=routerFixture(()=>assert.fail("No network"));
+  const raw=router.modelsFrom([modelFixture("vendor/free","0")])[0];
+  const endpoint={status:0,tag:"fixture",pricing:{prompt:"0",completion:"0"},supported_parameters:["max_tokens"]};
+  const model=router.endpointModel(raw,{endpoints:[endpoint,{...endpoint,status:1,supported_parameters:["max_tokens","structured_outputs"]}]});
+  assert.equal(model.structured,false);
+  assert.throws(()=>router.validateModel(model,{mode:"act"}),/task actions/);
+  assert.equal(router.endpointModel(raw,{endpoints:[{...endpoint,pricing:{}}]}),null);
+});
+
+test("shared provider errors hide only that model and respect cooldown without retries", () => {
+  const router=routerFixture(()=>assert.fail("No automatic retry"));
+  const models=router.modelsFrom([modelFixture("vendor/one","0"),modelFixture("vendor/two","0")]);
+  const error=new Error("Rate limited");error.diagnostic={stage:"AI request",code:"429",limit_source:"upstream_provider_shared_pool","retry-after":"600"};
+  assert.equal(router.markUnavailable(error,models[0]),true);
+  assert.ok(Date.parse(error.diagnostic.model_hidden_until)>=Date.now()+599000);
+  assert.equal(router.availableModels(models).length,1);
+  assert.throws(()=>router.validateModel(models[0],{mode:"answer"}),/temporarily unavailable/);
+  assert.doesNotThrow(()=>router.validateModel(models[1],{mode:"answer"}));
+  for(const code of [401,402,429]) {
+    const accountError=new Error("Account limit");accountError.diagnostic={stage:"AI request",code};
+    assert.equal(router.markUnavailable(accountError,models[1]),false);
+  }
+  assert.equal(router.availableModels(models).length,1);
+});
+
+test("all failed metadata checks preserve an actionable diagnostic", async () => {
+  const router=routerFixture(async url=>url.endsWith("/models")?Response.json({data:[modelFixture("vendor/free","0")]}):Response.json({error:{code:401,message:"Expired key"}},{status:401}));
+  await assert.rejects(router.listModels(new AbortController().signal),e=>e.diagnostic.stage==="Model availability" && e.diagnostic.http_status===401);
+});
+
+test("a catalog deadline keeps verified models and bypasses HTTP caches", async () => {
+  const deadline = new AbortController();
+  const router = routerFixture(async (url, options) => {
+    assert.equal(options.cache, "no-store");
+    if (url.endsWith("/models")) return Response.json({data:["fast","slow"].map(id=>modelFixture("vendor/"+id,"0"))});
+    if (url.includes("/slow/")) {
+      setImmediate(()=>deadline.abort());
+      return new Promise((_,reject)=>options.signal.addEventListener("abort",()=>reject(Error("Timeout"))));
+    }
+    return Response.json({data:{endpoints:[{tag:"fixture",status:0,pricing:{prompt:"0",completion:"0"},supported_parameters:["max_tokens"]}]}});
+  });
+  const models = await router.listModels(deadline.signal);
+  assert.deepEqual(Array.from(models,m=>m.id),["vendor/fast"]);
+  assert.match(router.catalogNote(),/1 could not be checked/);
+});
+
+function catalogFixture(listModels) {
+  const event = {addListener(){}};
+  let listener;
+  const browser = {
+    storage:{local:{get:async()=>({}),set:async()=>{}}},
+    runtime:{id:"fixture",getURL:name=>"moz-extension://fixture/"+name,
+      onMessage:{addListener(fn){listener=fn;}},sendMessage:async()=>{}},
+    tabs:{onActivated:event,onRemoved:event},browserAction:{onClicked:event}
+  };
+  const router = {signIn:async()=>"test-key",listModels,availableModels:models=>models,catalogNote:()=>"checked"};
+  const context=vm.createContext({browser,BrowsermatePolicy:policy,BrowsermateAI:{DEFAULT_MODEL:"test"},
+    BrowsermateRouter:router,setTimeout,clearTimeout,AbortController});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),context);
+  return type=>listener({type},{id:browser.runtime.id,url:browser.runtime.getURL("sidebar.html")});
+}
+
+test("refresh fetches a new list, keeps the previous list on network errors and recovers", async()=>{
+  let n=0;
+  const send=catalogFixture(async()=>{
+    if (++n===2) throw Error("offline");
+    return [{id:"model-"+n}];
+  });
+  await send("routerSignIn");
+  assert.equal((await send("routerModels")).models[0].id,"model-1");
+  const stale=await send("routerModels");
+  assert.equal(stale.stale,true);
+  assert.equal(stale.models[0].id,"model-1");
+  assert.equal((await send("routerModels")).models[0].id,"model-3");
+});
+
+test("concurrent pickers share one request and sign-out invalidates late results",async()=>{
+  let finish, calls=0;
+  const send=catalogFixture(async()=>{
+    if (++calls>1) return [{id:"new"}];
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  await send("routerSignIn");
+  const a=send("routerModels"), b=send("routerModels");
+  await send("routerSignOut");
+  assert.equal(calls,1);
+  assert.match((await send("routerModels")).error,/Sign in/);
+  await send("routerSignIn");
+  assert.equal((await send("routerModels")).models[0].id,"new");
+  finish([{id:"old"}]);
+  assert.ok((await a).canceled && (await b).canceled);
+});
+
+test("Free Router is explicit, supports screenshots and never enables paid or automatic fallback routes",async()=>{
+  const router=routerFixture(async url=>{
+    assert.ok(url.endsWith("/models"));
+    return Response.json({data:[modelFixture("openrouter/free","0"),modelFixture("openrouter/auto","0")]});
+  });
+  const models=await router.listModels(new AbortController().signal);
+  assert.deepEqual(Array.from(models,m=>m.id),["openrouter/free"]);
+  const image="data:image/jpeg;base64,YQ==";
+  const body=router.buildRequest(models[0],{mode:"answer",snapshot,image,task:"Read"});
+  assert.equal(body.model,"openrouter/free");
+  assert.equal(body.provider.sort,"latency");
+  assert.equal(body.provider.allow_fallbacks,false);
+  assert.equal(body.provider.max_price.image,0);
+  assert.equal(body.messages[1].content[1].image_url.url,image);
+  assert.equal(body.reasoning,undefined);
+  assert.throws(()=>router.buildRequest(router.modelsFrom([modelFixture("openrouter/free","0.01")])[0],{mode:"answer",snapshot,image}),/Paid/);
+});
+
+test("free vision options follow provider status and optional Gemma thinking stays off by default",async()=>{
+  let active=false;
+  const router=routerFixture(async url=>{
+    if(url.endsWith("/models")) return Response.json({data:["google/gemma:free","nvidia/vision:free"].map(id=>({
+      ...modelFixture(id,"0",["text","image"],["reasoning"]),reasoning:{default_enabled:false,mandatory:false}
+    }))});
+    return Response.json({data:{endpoints:[{tag:"test",status:url.includes("nvidia")&&!active?-2:0,
+      pricing:{prompt:"0",completion:"0"},supported_parameters:["max_tokens","reasoning"]}]}});
+  });
+  const models=await router.listModels(new AbortController().signal);
+  assert.equal(models.length,1);
+  assert.match(router.catalogNote(),/nvidia\/vision/);
+  const input={mode:"answer",task:"Read",snapshot,image:"data:image/jpeg;base64,YQ=="};
+  const body=router.buildRequest(models[0],input);
+  assert.equal(body.reasoning,undefined);
+  assert.equal(body.model,"google/gemma:free");
+  assert.equal(router.buildRequest(models[0],{...input,deep:true}).reasoning.effort,"high");
+  active=true;
+  assert.equal((await router.listModels(new AbortController().signal)).length,2);
+});
+
+test("Flash-Lite screenshot presets use minimal thinking unless Think is selected",()=>{
+  const ai=provider(()=>assert.fail("No requests"));
+  const input={mode:"answer",task:"Read",snapshot,image:"data:image/jpeg;base64,YQ=="};
+  for (const model of ["gemini-3.5-flash-lite","gemini-3.1-flash-lite"]) {
+    const payload=ai.body(input,model);
+    assert.equal(payload.contents[0].parts[1].inlineData.data,"YQ==");
+    assert.equal(payload.generationConfig.thinkingConfig.thinkingLevel,"minimal");
+    assert.equal(ai.body({...input,deep:true},model).generationConfig.thinkingConfig.thinkingLevel,"high");
+  }
+});
+
+function problemFixture() {
+  const location=new URL("https://leetcode.com/problems/example/");
+  const rect={x:0,y:0,left:0,top:0,right:400,bottom:180,width:400,height:180};
+  const root={isConnected:true,tagName:"DIV",getAttribute:()=>null,hasAttribute:()=>false,closest:()=>null,
+    getBoundingClientRect:()=>rect,contains:node=>root===node,innerText:"Code",querySelectorAll:()=>[line]};
+  let code="def add(a,b): pass",version=1;
+  const line={getBoundingClientRect:()=>rect,get textContent(){return code;}};
+  const model={getVersionId:()=>version,getValue:()=>code,setValue:text=>{code=text;version++;},getLanguageId:()=>"python"};
+  const editor={getDomNode:()=>root,getModel:()=>model};
+  const document={body:{},title:"Sum",documentElement:{append(){}},elementFromPoint:()=>root,
+    querySelectorAll:selector=>selector===".monaco-editor"?[root]:[],querySelector:()=>null,
+    createTreeWalker:()=>({nextNode:()=>null}),createElement:()=>({style:{},remove(){}})};
+  let id=0;
+  const scope=vm.createContext({document,location,window:{wrappedJSObject:{monaco:{editor:{getEditors:()=>[editor]}}}},
+    crypto:{randomUUID:()=>String(++id)},NodeFilter:{SHOW_TEXT:4},getComputedStyle:()=>({}),innerWidth:700,innerHeight:600,scrollY:0,setTimeout:()=>{}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,"../content.js"),"utf8"),scope);
+  return {scope,model,content:scope.__browsermate,location};
+}
+
+test("LeetCode editor requires review and rejects replacement after a manual edit",async()=>{
+  const {content,model}=problemFixture();
+  const page=content.snapshot();
+  assert.equal(page.coding.language,"python");
+  const action=policy.validateAction({action:"type",target:"code",text:"def add(a,b): return a+b"},page);
+  assert.ok(policy.requiresConfirmation(action,false));
+  model.setValue("manual edit");
+  await assert.rejects(content.execute(action,page.id),/Editor changed/);
+  assert.equal(model.getValue(),"manual edit");
+  for (const label of ["Run","Submit"]) assert.ok(policy.requiresConfirmation({action:"click",control:{label}},false));
+});
+
+test("coding task reads the starter, waits for approval, writes once and verifies the next snapshot",async()=>{
+  const {scope,model,location}=problemFixture();
+  const solution="def add(a,b): return a+b";
+  const event={addListener(){}};
+  let listener,approve,finish,calls=0;
+  const review=new Promise(resolve=>approve=resolve);
+  const finished=new Promise(resolve=>finish=resolve);
+  const browser={storage:{local:{get:async()=>({provider:"gemini"}),set:async()=>{}}},browserAction:{onClicked:event},
+    runtime:{id:"fixture",getURL:file=>"moz-extension://fixture/"+file,onMessage:{addListener(fn){listener=fn;}},
+      sendMessage:async({state})=>{if(state.pending)approve(state.pending);if(state.turnId&&!state.running)finish(state);}},
+    tabs:{onActivated:event,onRemoved:event,query:async()=>[{windowId:1,id:1,url:location.href,status:"complete"}],
+      executeScript:async(id,opts)=>opts.file?[]:[await vm.runInContext(opts.code,scope)]}};
+  const ai={DEFAULT_MODEL:"test",async call(key,model,input){
+    calls++;
+    if(calls===1){
+      assert.match(input.snapshot.coding.visibleCode,/pass/);
+      return {action:{action:"type",target:"code",text:solution}};
+    }
+    assert.equal(input.snapshot.coding.visibleCode,solution);
+    return {action:{action:"done",text:"Solution inserted."}};
+  }};
+  const context=vm.createContext({browser,BrowsermatePolicy:policy,BrowsermateAI:ai,setTimeout,clearTimeout,AbortController,DOMException,performance,URL});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),context);
+  const send=(type,rest)=>listener({type,...rest},{id:"fixture",url:browser.runtime.getURL("sidebar.html")});
+  await send("settings",{key:"test-key",model:"test"});
+  assert.ok((await send("start",{task:"Solve this problem",mode:"act",tabId:1,windowId:1})).ok);
+  const pending=await review;
+  assert.equal(pending.text,solution);
+  assert.match(model.getValue(),/pass/);
+  await send("approve",{id:pending.id,approved:true});
+  const state=await finished;
+  assert.equal(state.answer,"Solution inserted.");
+  assert.equal(state.chats[0].id,state.turnId);
+  assert.equal(calls,2);
+});
+
+test("JSON-only task providers use JSON mode and reject malformed actions",async()=>{
+  const router=routerFixture(async()=>Response.json({choices:[{message:{content:'{"action":"click","target":"1"}'}}]}));
+  const [raw]=router.modelsFrom([modelFixture("vendor/json","0",["text"],["response_format"])]);
+  const model=router.endpointModel(raw,{endpoints:[{status:0,tag:"test",pricing:{prompt:0,completion:0},supported_parameters:["response_format","max_tokens"]}]});
+  const input={mode:"act",snapshot,task:"Find the button"};
+  assert.equal(router.buildRequest(model,input).response_format.type,"json_object");
+  await assert.rejects(router.call("fixture",model,input,new AbortController().signal,()=>{}),/invalid action/);
+});
+
+function loginFixture() {
+  const credentials = new Map(), preferences = {}, broadcasts=[];
+  const event={addListener(){}};
+  let online=true;
+  function restart() {
+    let listener;
+    const browser={
+      storage:{local:{get:async()=>({...preferences}),set:async values=>Object.assign(preferences,values)}},
+      runtime:{id:"fixture",getURL:file=>"moz-extension://fixture/"+file,
+        onMessage:{addListener(fn){listener=fn;}},
+        sendMessage:async msg=>broadcasts.push(JSON.stringify(msg)),
+        sendNativeMessage:async(name,msg)=>{
+          assert.equal(name,"org.browsermate.keyring");
+          if (!online) throw Error("offline");
+          if (msg.op==="save") credentials.set(msg.service,msg.value);
+          if (msg.op==="remove") credentials.delete(msg.service);
+          return {ok:true,value:credentials.get(msg.service)||""};
+        }},
+      tabs:{onActivated:event,onRemoved:event},browserAction:{onClicked:event}
+    };
+    const router={signIn:async()=>"fake-router-secret",listModels:async(signal,key)=>{
+      assert.equal(key,"fake-router-secret");
+      return [{id:"vendor/free"}];
+    },availableModels:m=>m,catalogNote:()=>"checked"};
+    const ai={DEFAULT_MODEL:"test",testConnection:async key=>{
+      if(key!=="fake-google-secret") throw Error("Invalid key");
+      return "valid";
+    }};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),
+      {browser,BrowsermatePolicy:policy,BrowsermateAI:ai,BrowsermateRouter:router,setTimeout,clearTimeout,AbortController});
+    return (type,rest)=>listener({type,...rest},{id:"fixture",url:browser.runtime.getURL("sidebar.html")});
+  }
+  return {restart,credentials,preferences,broadcasts,offline:()=>{online=false;}};
+}
+
+test("provider switching and restart keep independent keys out of settings and sidebar messages",async()=>{
+  const f=loginFixture();
+  let send=f.restart();
+  await send("routerSignIn");
+  await send("setProvider",{provider:"gemini"});
+  await send("settings",{key:"fake-google-secret",testConnection:true,model:"test"});
+  await send("setProvider",{provider:"openrouter"});
+  assert.equal((await send("getState")).state.hasKey,true);
+  send=f.restart();
+  const {state}=await send("getState");
+  assert.ok(state.hasKey && state.routerConnected);
+  assert.equal(state.provider,"openrouter");
+  assert.equal((await send("routerModels")).models[0].id,"vendor/free");
+  await send("setProvider",{provider:"gemini"});
+  assert.ok((await send("settings",{key:"",testConnection:true})).ok);
+  assert.match((await send("settings",{key:"invalid",testConnection:true})).error,/Invalid/);
+  assert.equal(f.credentials.get("gemini"),"fake-google-secret");
+  assert.doesNotMatch(JSON.stringify([state,f.preferences,f.broadcasts]),/fake-(google|router)-secret/);
+});
+
+test("Disconnect only removes the selected login and ignores an invalid model draft",async()=>{
+  for(const service of ["gemini","openrouter"]) {
+    const f=loginFixture();
+    const send=f.restart();
+    await send("routerSignIn");
+    await send("settings",{key:"fake-google-secret",testConnection:true});
+    const result = service==="gemini" ? await send("settings",{clearKey:true,model:"invalid/model"}) : await send("routerSignOut");
+    assert.equal(result.ok,true);
+    assert.equal(f.credentials.size,1);
+    assert.ok(!f.credentials.has(service));
+    const {state}=await f.restart()("getState");
+    assert.equal(state.hasKey,service!=="gemini");
+    assert.equal(state.routerConnected,service!=="openrouter");
+  }
+});
+
+test("missing desktop helper allows session switching and never silently reports a saved key",async()=>{
+  const f=loginFixture();
+  f.offline();
+  const send=f.restart();
+  await send("routerSignIn");
+  await send("setProvider",{provider:"gemini"});
+  await send("settings",{key:"fake-google-secret",testConnection:true});
+  const {state}=await send("setProvider",{provider:"openrouter"});
+  assert.ok(state.hasKey && state.routerConnected);
+  assert.equal(state.keyring.gemini,"session");
+  assert.equal(state.keyring.openrouter,"session");
+  assert.equal(f.credentials.size,0);
+  assert.match(state.status,/session only/i);
+});
+
+async function taskFixture(generate,task="Read the title then explain it") {
+  const f=sessionFixture({generate,timer:(fn,ms)=>setTimeout(fn,ms<=6000?1:ms)});
+  await f.send("settings",{key:"test-key"});
+  const finished=f.waitUntilIdle();
+  assert.ok((await f.send("start",{mode:"act",task})).ok);
+  await finished;
+  return (await f.send("getState")).state;
+}
+test("task plans send one goal per call, preserve results and retry only the failed goal", async()=>{
+  const seen=[];
+  const state=await taskFixture(async input=>{
+    seen.push(input);
+    if(input.planOnly)return {action:{action:"plan",text:"1. Read title\n2. Explain it"}};
+    if(input.currentStep.number===1)return {action:{action:"done",text:"Title"}};
+    if(!input.retry)throw Error("temporary network failure");
+    return {action:{action:"done",text:"Explained"}};
+  });
+  assert.equal(state.answer,"Explained");
+  assert.deepEqual(seen.map(x=>x.currentStep?.goal),[undefined,"Read title","Explain it","Explain it"]);
+  assert.equal(seen[3].completedSteps[0].result,"Title");
+  assert.equal(state.calls,4);
+  assert.equal(state.log.filter(item=>item.includes("Retry 1 of 7")).length,1);
+});
+test("seven retries after the initial failure stop the step and show the last error",async()=>{
+  const state=await taskFixture(async input=>input.planOnly ?
+    {action:{action:"plan",text:"Read title\nExplain it"}} :
+    {action:{action:"failed",text:"Title unavailable"}});
+  assert.equal(state.calls,9); // One planning call plus eight attempts at the first goal.
+  assert.equal(state.error,true);
+  assert.match(state.taskNotice,/Step 1 of 2 · Stopped after 7 retries\nTitle unavailable/);
+  assert.equal(state.lastError.step_retries,7);
+  for(let i=1;i<=7;i++) assert.ok(state.log.some(line=>line.includes("Retry "+i+" of 7")));
+  assert.equal(state.chats.length,0);
+});
+test("authentication failures do not trigger a second request",async()=>{
+  const state=await taskFixture(async()=>{throw Object.assign(Error("Rejected"),{httpStatus:401});});
+  assert.equal(state.calls,1);
+  assert.equal(state.error,true);
+});
+test("both schema providers accept a plan and carry current goal and prior results",()=>{
+  const ai=provider(()=>assert.fail());
+  const router=routerFixture(()=>assert.fail());
+  const [model]=router.modelsFrom([modelFixture("vendor/free","0")]);
+  const input={mode:"act",planOnly:true,task:"Search then read",snapshot};
+  const gemini=ai.body(input);
+  const route=router.buildRequest(model,input);
+  for (const schema of [gemini.generationConfig.responseSchema,route.response_format.json_schema.schema]) {
+    assert.deepEqual(Array.from(schema.properties.action.enum),["plan","ask_user"]);
+  }
+  const focus={...input,planOnly:false,currentStep:{number:2,goal:"Read"},completedSteps:[{result:"Found"}]};
+  for (const text of [ai.body(focus).contents[0].parts[0].text,router.buildRequest(model,focus).messages[1].content[0].text]) {
+    const data=JSON.parse(text);
+    assert.equal(data.currentStep.goal,"Read");
+    assert.equal(data.completedSteps[0].result,"Found");
+  }
+});
+
+test("a seventh retry can succeed, then the next goal receives its own retry budget",async()=>{
+  const calls=[0,0];
+  const state=await taskFixture(async input=>{
+    if(input.planOnly) return {action:{action:"plan",text:"Read title\nExplain it"}};
+    const i=input.currentStep.number-1;
+    if(++calls[i]<8) throw Error("Temporary failure "+calls[i]);
+    return {action:{action:"done",text:i===0?"Title":"Explained"}};
+  });
+  assert.deepEqual(calls,[8,8]);
+  assert.equal(state.taskNotice,"");
+  assert.equal(state.answer,"Explained");
+  assert.equal(state.error,false);
 });

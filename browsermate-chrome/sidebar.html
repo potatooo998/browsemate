@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Browsermate</title><link rel="stylesheet" href="sidebar.css"><link rel="stylesheet" href="chrome-layout.css"></head>
+<body>
+<header>
+  <div class="brand"><img src="icon.svg" width="30" height="30" alt=""><h1>Browsermate</h1></div>
+  <div class="header-actions">
+    <button id="power" class="small" type="button" disabled>Pause</button>
+    <button id="settings-toggle" title="Settings" aria-label="Settings" aria-controls="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h7m4 0h5M4 17h4m4 0h8M15 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button>
+  </div>
+</header>
+<aside id="feedback" role="status" aria-live="polite">Connecting to the Chrome extension…</aside>
+<noscript>Browsermate needs JavaScript enabled and must be loaded as a Chrome extension.</noscript>
+<main>
+<details id="error-details" hidden><summary>Last error details</summary><p class="hint">Copy this report when asking for help. Request bodies and screenshots are omitted; known credentials and request text are redacted. Review provider messages before sharing. Kept for this Chrome session only.</p><button id="copy-error" type="button">Copy error details</button><p id="error-copy-status" class="hint" role="status"></p><textarea id="error-report" aria-label="Error diagnostic report" readonly rows="12" spellcheck="false"></textarea></details>
+<section id="install-help" hidden><h2>Load this as a Chrome extension</h2><p>This file is only the interface. It cannot read or control a tab when opened as a webpage.</p><ol><li>Open Chrome and enter <code>chrome://extensions</code>.</li><li>Enable Developer mode, click <strong>Load unpacked</strong> and select this folder.</li><li>Open a website and press <strong>Alt+Shift+M</strong>.</li></ol></section>
+<section id="settings" hidden>
+  <h2>Provider &amp; model</h2>
+  <button id="cancel-signin" type="button" hidden>Cancel connection</button>
+  <label for="provider">AI provider</label>
+  <select id="provider"><option value="gemini">Google Gemini · API key</option><option value="openrouter">OpenRouter · account sign-in</option></select>
+  <p id="connection-note" class="hint" role="status"></p>
+  <div id="gemini-settings">
+  <label for="api-key">API key</label><input id="api-key" type="password" placeholder="Paste your key" autocomplete="off">
+  <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noreferrer">Sign in to Google AI Studio &amp; get a key ↗</a>
+  <p class="hint">Gemini app sign-in is not available for Browsermate. Eligible Google AI Pro/Ultra subscribers can claim Cloud credits in AI Studio and use their project’s API key. <a href="https://blog.google/innovation-and-ai/technology/developers-tools/google-cloud-credits-gdp-ai-studio/" target="_blank" rel="noreferrer">Credit setup and billing details</a></p>
+  <p class="hint">Fast screenshot presets · Free tier subject to quota. Use an unbilled project to avoid charges.</p>
+  <div class="row">
+    <button type="button" data-vision-model="gemini-3.5-flash-lite">3.5 Flash-Lite</button>
+    <button type="button" data-vision-model="gemini-3.1-flash-lite">3.1 Flash-Lite</button>
+  </div>
+  <label for="model">Model</label><input id="model" value="gemini-4-hydrogen" spellcheck="false">
+  <div class="row"><button id="save-settings" class="primary">Save &amp; test connection</button><button id="forget-key">Disconnect</button></div>
+  <p class="hint">Checks your key and selected model without sending page content or generating an AI answer.</p>
+  <p class="hint">Use a project without billing for free-only access. Google may use free-tier page content to improve its products. <a href="https://aistudio.google.com/docs/terms" target="_blank" rel="noreferrer">Terms</a></p>
+  </div>
+  <div id="router-settings" hidden>
+    <p class="hint">Only compatible free models are listed. Your request and page context go to OpenRouter and the chosen model provider.</p>
+    <div class="row"><button id="router-signin" type="button">Sign in to OpenRouter</button><button id="router-signout" type="button" hidden>Disconnect</button></div>
+    <p id="router-catalog-status" class="hint" aria-live="polite">Only free models with active providers are listed. Availability and quotas can change.</p>
+    <label for="router-model">Model</label><select id="router-model" aria-describedby="route-note"></select>
+    <p id="route-note" class="hint" hidden>OpenRouter chooses a compatible free model for each request. The provider may vary and can include Gemma. Screenshots go to the chosen provider.</p>
+    <div class="row"><button id="router-save" type="button" class="primary">Use this model</button><button id="router-refresh" type="button">Refresh list</button></div>
+    <p class="hint">Browsermate suggests a $1 limit and no expiry for this connection. Review both during sign-in. Disconnect removes the local key. <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">Manage or revoke OpenRouter keys</a></p>
+  </div>
+  <p id="version" class="hint"></p>
+</section>
+<section id="welcome">
+  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4C11 11 12 12 19 13C12 14 11 15 10 22C9 15 8 14 1 13C8 12 9 11 10 4ZM19 1v7m-3.5-3.5h7"/></svg>
+  <h2>How can I help?</h2>
+  <button data-prompt="Summarize this page in a few bullet points."><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h10M5 20h6"/></svg>Summarize this page</button>
+  <button data-prompt="Explain the main ideas on this page in simple terms."><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4"/></svg>Explain the key ideas</button>
+  <button data-prompt="Find information on this page about "><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg>Find something</button>
+</section>
+<section id="chat-history" hidden aria-label="Conversation">
+  <div class="history-controls"><p class="hint">This Chrome session</p><button id="clear-history" class="small" type="button">Clear history</button></div>
+  <ol id="chat-entries"></ol>
+</section>
+<section id="result" hidden>
+  <p id="question-echo"></p>
+  <div id="answer" aria-live="polite"></div>
+  <p id="task-notice" role="status" hidden></p>
+  <button id="copy" class="small" hidden>Copy</button>
+</section>
+<section id="approval" hidden><h2>Review next action</h2><p id="approval-description"></p><pre id="approval-text"></pre><div class="row"><button id="approve" class="primary">Allow action</button><button id="decline">Stop task</button></div></section>
+<details id="activity" hidden><summary>Activity</summary><ol id="log"></ol></details>
+<p id="usage" class="hint"></p>
+</main>
+<footer class="composer" aria-label="Ask Browsermate">
+<div class="page-target"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span id="target-page">Page: checking…</span><button id="choose-page" type="button" class="small">Choose page</button></div>
+<div id="page-picker" hidden><label for="target-tab">Open website in this window</label><select id="target-tab"></select><button id="use-page" type="button">Use this page</button></div>
+<div class="mode" role="group" aria-label="Mode"><button id="answer-mode" class="selected" aria-pressed="true">Ask about page</button><button id="act-mode" aria-pressed="false">Do a task</button></div>
+<div class="input-box">
+  <label for="task" class="sr-only">Your question or task</label>
+  <textarea id="task" rows="1" maxlength="12000" placeholder="Ask about this page…" aria-describedby="shortcut"></textarea>
+  <label class="review" id="review-label" hidden><input id="review-all" type="checkbox"> Review every action before it runs</label>
+  <div class="toolbar">
+    <label title="Include screenshot"><input id="image" type="checkbox" aria-label="Include screenshot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg><span>Screenshot</span></label>
+    <label title="Think deeper"><input id="deep" type="checkbox" aria-label="Think deeper"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4"/></svg><span>Think</span></label>
+    <button id="start" class="primary" title="Ask page" aria-label="Ask page" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+    <button id="stop" class="primary" title="Stop" aria-label="Stop" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
+  </div>
+</div>
+<p id="shortcut" class="hint">Enter to send · Shift+Enter for a new line</p>
+</footer>
+<script src="sidebar.js"></script></body></html>

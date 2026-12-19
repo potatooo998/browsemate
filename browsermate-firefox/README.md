@@ -1,14 +1,22 @@
 # Browsermate for Firefox
 
-A lightweight Linux-friendly Firefox extension with a sidebar for asking about webpages and carrying out browser tasks. Plain JavaScript, HTML and CSS; no local AI model or subscription to this app. Gemini and OpenRouter run entirely in the extension; ChatGPT sign-in uses a small local Node.js helper.
+A lightweight Linux-friendly Firefox extension with a sidebar for asking about webpages and carrying out browser tasks. Plain JavaScript, HTML and CSS; no local AI model or subscription to this app. OpenRouter and Gemini run entirely in the extension. A small Linux keyring helper remembers provider credentials across restarts. Without it, both logins work for the current session.
+
+## Remembering connections (0.1.17)
+
+On Linux, the included helper uses Python 3 and the libsecret `secret-tool` utility. If the helper has not been installed for this Linux account, run `python3 -I native/keyring.py --install` once from this folder. It installs a per-user Firefox native messaging host under `~/.local/lib/browsermate/` and registers it in `~/.mozilla/native-messaging-hosts/`. The helper allows the Browsermate extension ID and handles only the two provider entries.
+
+Connect each provider once in **Settings**. The picker shows which connections are saved. Switching providers and pausing preserve both. Leave the Gemini key field empty to reuse its saved key. Select a provider and click **Disconnect** to remove its local key. Disconnect before uninstalling if you want to remove saved credentials. Linux keyring entries are shared by Browsermate installations under the same desktop account, including other Firefox profiles. Use separate OS accounts on shared machines.
+
+If the desktop keyring is unavailable, Browsermate labels new logins as session-only. Unlock the keyring and reload Browsermate to recover saved credentials. Provider expiry or revocation still requires reconnecting. Disconnecting locally does not revoke a provider-issued key. You can [revoke an OpenRouter key](https://openrouter.ai/settings/keys) separately.
 
 ## Try it
 
 1. Open Firefox and enter `about:debugging#/runtime/this-firefox` in the address bar.
-2. Click **Load Temporary Add-on…** and choose `manifest.json` from this folder (or the supplied `browsermate-firefox.zip`).
+2. Click **Load Temporary Add-on…** and choose `manifest.json` from this folder.
 3. Open an ordinary website. Click Browsermate in the Extensions menu, or press **Alt+Shift+B** to open the sidebar.
-4. In Settings choose **OpenRouter** for account sign-in, **ChatGPT · my plan** after installing the helper (below), or **Gemini** with your AI Studio API key. Choose a model before asking.
-5. Choose **Ask about page** or **Do a task**, enter your instruction, and click the green button. **Enter** also starts it; **Shift+Enter** adds a new line.
+4. In Settings choose **OpenRouter** for account sign-in or **Gemini** with your AI Studio API key. Choose a model before asking.
+5. Choose **Ask about page** or **Do a task**, enter your instruction, and click the send arrow. **Enter** also starts it; **Shift+Enter** adds a new line.
 
 This is an unsigned development extension. Firefox's temporary install lasts until restart; load it again afterward. Permanent installation in standard Firefox requires Mozilla signing, which has not been performed. No browser security preferences need to be disabled. See [Mozilla's temporary installation instructions](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/).
 
@@ -16,7 +24,7 @@ This is an unsigned development extension. Firefox's temporary install lasts unt
 
 - **Ask about page:** reads visible page text and controls and streams your selected provider’s answer. Enable **Include screenshot** for diagrams, pictures, canvas text or other visual questions.
 - **Do a task:** reads the current page, chooses one action, performs it, then checks the resulting page. Supported actions: click ordinary buttons/links, replace text in fields, select dropdown options, scroll, navigate to HTTP(S) URLs and go back.
-- Shows a green click marker, progress, activity log, AI call count and reported token usage. It controls page elements, not your physical OS mouse pointer.
+- Shows a grayscale click marker, progress, activity log, AI call count and reported token usage. It controls page elements, not your physical OS mouse pointer.
 - Tasks are limited to **8 AI decisions** and one tab. A tab switch or Stop cancels the task. It never follows you to a different active tab.
 - Flags likely consequential actions (purchases, sending, deleting, form submissions and account changes) for confirmation, using both the model and local checks. Detection cannot cover every custom website. Enable **Review every action** to approve every click, edit and navigation. Passwords, payment details and verification codes must be entered manually.
 
@@ -28,7 +36,7 @@ For YouTube, try `Play a video about Python lists on YouTube` in **Do a task** m
 
 Text-only mode is the default and fastest. The prompt stays at the bottom while answers scroll above it. The first response chunk displays immediately; later updates are batched briefly to reduce sidebar redraws. Browsermate cannot control Gemini's network or model latency. It sends a compact description of the visible page, without taking periodic screenshots. If selected, a screenshot is captured only when a question or action step needs it. This replaces the earlier desktop screenshot design: the browser can read page text directly.
 
-There are **no background AI calls or background screenshots**. Ask mode uses one AI request. Task mode can use up to eight, depending on the number of steps. Stop aborts the local request; Google may still count a request already received. Errors never trigger automatic retries or paid-model fallback.
+There are **no background AI calls or background screenshots**. Ask mode uses one AI request. Simple tasks normally use up to eight decisions, or 16 on LeetCode. Planned tasks can use up to 25 decisions plus retries. Stop aborts the local request; Google may still count a request already received. A failed task step can be retried up to seven times. Paid fallback is disabled.
 
 The default model is `gemini-4-hydrogen` with low thinking effort. **Think deeper** uses high effort and usually takes longer. Settings allow a Gemini model ID supporting images, thinking levels and structured output. [Google documents Hydrogen's capabilities](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen) and its [free tier](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen). Availability and quotas depend on your API project. These docs were checked December 17, 2026.
 
@@ -37,9 +45,9 @@ Use a project **without billing** if you want free-only access. The extension ca
 ## Data and permissions
 
 - Reads only the active task tab when explicitly requested. Firefox requires broad website access (`<all_urls>`) for reliable screenshot capture across navigation; the app itself restricts reading and actions to HTTP(S) webpages. It has no always-running content scripts and no capture timer.
-- Sends the instruction, visible page text/control descriptions, recent action results, and optional screenshot to the selected provider: Google, OpenRouter and its selected model provider, or OpenAI via the local helper, over HTTPS. No Browsermate relay server is used. Google's free tier may use content to improve its products; see [Google's terms](https://aistudio.google.com/docs/terms).
-- API key is held in the extension background process, never exposed to webpage scripts, saved to extension storage or placed in request URLs. The chosen model and Pause/Resume preference are saved.
-- Chat history keeps up to 20 completed exchanges in memory. It survives closing and reopening the sidebar, but not restarting Firefox or reloading the extension. Saved chats are not sent as context to Gemini. Use **Chat history → Clear history** to remove them; screenshots are not retained. Browser/OS memory management may use swap.
+- Sends the instruction, visible page text/control descriptions, recent action results, and optional screenshot to the selected provider: Google or OpenRouter and its selected model provider, over HTTPS. No Browsermate relay server is used. Google's free tier may use content to improve its products; see [Google's terms](https://aistudio.google.com/docs/terms).
+- Provider keys are held in the background process and saved in the Linux desktop keyring when available. Firefox preferences contain provider and model choices and pause state. Keys are excluded from sidebar state, logs and URLs.
+- Chat history keeps up to 20 completed exchanges in memory. It survives closing and reopening the sidebar, but not restarting Firefox or reloading the extension. Saved chats are not sent as context to Gemini. Use **Clear history** at the top of the thread to remove them; screenshots are not retained. Browser/OS memory management may use swap.
 - **Pause** in the sidebar header stops any active task, blocks new tasks and page capture, and leaves the add-on installed. A request already sent may still consume quota. **Resume** turns it back on.
 - Password and payment inputs are not read or filled. Screenshots are omitted when a known sensitive input is visible. This is not general-purpose redaction: other information visible on the page may still be sent.
 - AI responses cannot run arbitrary JavaScript. Actions are limited to an allowlist and current element references. Targets are checked again before clicks and edits. Page content is supplied as untrusted data.
@@ -60,27 +68,7 @@ There are no npm dependencies. Unit tests use mock API responses and do not cons
 
 ## OpenRouter account sign-in
 
-In Settings choose **OpenRouter**, sign in on OpenRouter’s own page, and pick a model. Gemini remains available with your existing API-key workflow. OpenRouter uses its own balance, not the allowance in ChatGPT, Claude or Gemini subscriptions. Paid models are hidden by default and require enabling them and explicitly selecting a model. Browsermate suggests a small key limit and expiry on the consent screen. Your prompt and page context are sent to OpenRouter and its selected model provider when you run a request. The authorization key stays in memory, not in preferences or chat history. Sign in again after a browser restart; disconnect locally and revoke the generated key from OpenRouter if desired. Screenshots require an image-capable model; browser task mode requires a model labeled Tasks.
-
-## Use your own ChatGPT plan on Linux
-
-From the extension source folder, run `bash native/install-chatgpt-helper.sh` (Node 20+ and xdg-open required; no sudo). This registers Browsermate’s helper for this Linux user. Reload the Firefox add-on. Under Settings, choose **ChatGPT · my plan**, click **Continue with ChatGPT**, approve Firefox’s helper permission, and complete the official OpenAI sign-in yourself. Pick a model from your account. **Think deeper** asks for higher reasoning effort; availability and usage depend on the model and plan. This integration supports page questions, optional JPEG screenshots and structured browser actions, subject to the selected model’s capabilities. Actions use the same local validation and confirmation rules as the other providers. OpenAI plan credentials stay in the local helper’s memory; only non-secret registration metadata is saved locally, and the browser never receives the token. Sign in again after restarting Firefox or when the session expires. No API key or provider fallback is used.
-
-
-## Google account credits
-
-Browsermate is not part of Google’s [eligible-agent Ultra sign-in pilot](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/), so signing in to the Gemini website does not connect this extension to your subscription allowance. Eligible Pro/Ultra subscribers can instead [claim Google Cloud credits in AI Studio](https://blog.google/innovation-and-ai/technology/developers-tools/google-cloud-credits-gdp-ai-studio/) and use a key from the linked project. This requires Google’s billing setup and can incur charges beyond promotional credits; review it on Google’s page.
-
-## Sign-in troubleshooting (0.1.10)
-
-- Reload Browsermate in `about:debugging#/runtime/this-firefox` after updating these files. Check that the sidebar shows version 0.1.10.
-- OpenRouter: the Firefox OAuth options and callback handling have been corrected. Finish login in the window it opens. **Cancel connection** or **Pause** releases a pending attempt immediately; close its old login window before retrying. Attempts expire after four minutes. No code from a canceled attempt is exchanged.
-- ChatGPT: reinstall the updated helper, then reload the extension. **Check connection** tests reachability without using credits. **Refresh account models** retries model loading without making you sign in again. If the session ended, sign in again. Use **Start fresh sign-in** only when changing account or recovering an invalid registration.
-- [OpenAI’s official sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) governs account eligibility and consent. [OpenRouter’s OAuth flow](https://openrouter.ai/docs/guides/overview/auth/oauth) issues a scoped account key using your own balance. Access tokens and keys stay in memory; no account passwords are handled by Browsermate.
-- Automated tests use synthetic OAuth callbacks and mocked model responses. A successful live sign-in and inference still require your own consent and an eligible account; those cannot be certified by the mock tests.
-
-Verification for 0.1.10: 38 automated checks passed; real Firefox completed a local simulated OAuth redirect, loaded the model picker, and canceled a pending attempt without exchanging its code. The browser-action smoke test passed. The installed helper reached OpenAI sign-in and JWKS (HTTP 200) and the API endpoint (expected unauthenticated HTTP 401). No personal account sign-in or paid inference was performed during verification.
-
+In Settings choose **OpenRouter**, sign in on OpenRouter’s own page, and pick a model. Gemini remains available with your existing API-key workflow. OpenRouter uses its own balance, not the allowance in ChatGPT, Claude or Gemini subscriptions. Only free OpenRouter models with active providers and compatible capabilities are listed; paid models are disabled. Browsermate suggests a $1 key limit and no expiry on the consent screen. Review both before authorizing. Your prompt and page context are sent to OpenRouter and its selected model provider when you run a request. The desktop keyring can restore the key after restarting Firefox. Screenshots require an image-capable model; browser task mode requires a model labeled Tasks.
 
 ## Copy an error report (0.1.11)
 
@@ -90,4 +78,43 @@ Browsermate omits request bodies, screenshots and arbitrary response fields, mas
 
 The previous “This OpenRouter model is rate-limited” message was Browsermate’s generic label for HTTP 429 during inference. It did not identify the exact cause and did not mean sign-in had failed. OpenRouter or an upstream model provider may impose the limit. The old response body was discarded, so reproduce the error once with this version to collect its explanation. “No fallback” describes Browsermate’s settings: automatic retries and alternate-provider/model requests remain disabled. A new key does not necessarily remove an account or provider rate limit. Follow any Retry-After or reset information in the report; billing failures (402) and authentication failures (401) now have distinct guidance.
 
-Verification: 43 automated tests passed, including HTTP 429 diagnostics, secret redaction, authentication/credit/routing failures, network errors, sign-in errors and mid-stream errors. An isolated Firefox test verified a simulated 429 reaches the visible report, copy and manual-copy fallback work, and the report survives reloading the sidebar. No live inference or user credits were used.
+## Page selection and model settings (0.1.12)
+
+Browsermate now resolves the current tab from the sidebar’s own Firefox window each time you submit. The background checks that the tab still matches before reading it. If a request arrives without a window ID, it uses the current window rather than the first active tab across all windows.
+
+The **Page** label above the prompt shows the selected website’s hostname. Use **Choose page → Use this page** to select another website tab in the same Firefox window. This activates that tab; it does not silently control a background tab or a tab in another window. No screenshots or AI requests are made by the picker. Firefox internal pages, Reader View, extension pages and local files remain unsupported; their error reports now include the page scheme and tab/window IDs without the page URL.
+
+**Use this model** now closes Settings and focuses the prompt after a successful selection. Invalid selections keep Settings open and show an error.
+
+## Screenshot options (0.1.15)
+
+Turn on **Screenshot** for the visible tab. With **Think** off, Browsermate tries to shrink large screenshots locally to a 1440-pixel long edge. Enable **Think** for full resolution when reading fine print.
+
+* **OpenRouter** lists compatible vision models first and names image models with no active free provider. Selecting [Free Router](https://openrouter.ai/openrouter/free) lets OpenRouter pick a compatible free model per request. The provider can change and may include Gemma. The extension never switches a specific selection to Free Router. Provider availability and latency vary.
+* **Google Gemini** offers 3.5 and 3.1 Flash-Lite presets with minimal thinking by default. Select a preset, enter a Google API key, and click **Save & test connection**. Use an unbilled project for [free-tier access](https://aistudio.google.com/docs/pricing). Quotas apply.
+
+## Model availability
+
+The direct ChatGPT provider and native helper source have been removed. New installations default to OpenRouter; existing Gemini selections still work.
+
+The OpenRouter picker checks the current model catalog and each direct free model's provider metadata, with at most four metadata requests in parallel. It excludes models without active free providers. Questions need text output; tasks additionally require JSON mode or structured output; screenshots require image input. Switching mode or the screenshot option updates the picker. These checks send no prompts, page content or screenshots and do not make inference calls. The picker requests fresh data after sign-in, on reopening the sidebar or settings, and about every five minutes while settings are visible and idle. **Refresh list** checks immediately. If a refresh fails, the last list from this session is labeled as previous. If checks time out, verified results can still appear.
+
+Requests are restricted to eligible free providers and capped at their advertised output limit. There are no automatic model switches or paid fallbacks. After an upstream shared-pool 429, missing-route 404, provider 502 or unavailable 503, the affected model is hidden for at least five minutes (longer when Retry-After requests it). The diagnostic records `model_hidden_until`. Reopen Settings to choose another model. Account authentication, credit errors and account-wide quota errors are reported separately and do not mark a particular model unavailable. Cooldowns are held in memory for this Firefox session.
+
+Provider metadata is an availability signal, not a successful inference test. A listed model may still hit a free quota, provider outage, account restriction or rate limit. No model is advertised as guaranteed to work. See [OpenRouter's endpoint metadata API](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model).
+
+To apply this update, reload Browsermate from `about:debugging#/runtime/this-firefox`, reopen the sidebar and check for version **0.1.21**. Logins from older memory-only versions need to be saved once in this release.
+
+## Conversation and coding tasks (0.1.16)
+
+Messages appear in chronological order. The composer clears after a request is accepted and preserves a newer draft. Scroll up to pause following a streaming answer. Previous turns remain visible for this session and are not automatically shared with the model.
+
+Open a LeetCode problem in Firefox, select **Do a task** and choose a task-capable model. For example, ask “Solve this problem in the selected language, run the examples and explain the result.” Keep the problem, starter code and test results visible. The model sees visible code and the editor language when available. The extension can replace code when a single visible Monaco editor exposes its API. Review the complete replacement before approving. Run and Submit controls require separate approvals when identified. On unsupported editors, the assistant is instructed to return a solution in chat. Check all generated code and results.
+
+The 60 automated tests include simulated editor updates, stale edit rejection and invalid JSON actions. Live LeetCode integration and model inference have not been verified.
+
+## Multi-step tasks (0.1.21)
+
+In **Do a task**, describe the whole goal. Explicit sequences such as “find the documentation, then summarize the installation steps” request a plan first. For other requests the model can propose a plan when needed. Browsermate groups the work into two to six goals, sends one goal at a time with the original request, completed results and a fresh page observation, and records progress under **Activity**. The model checks the page and signals when each goal is complete. You can stop at any time.
+
+Each subtask gets up to seven retries after the initial request. Browsermate reads the page again before retrying and shows the error and retry number below your prompt. Activity keeps the recent errors. This can send another screenshot if enabled and consume more provider quota. Browsermate does not retry denied approvals, invalid credentials, blocked requests or actions whose effects are uncertain. Long provider cooldowns still require waiting. **Ask about page** keeps its single-request behavior.

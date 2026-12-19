@@ -1,6 +1,6 @@
 (function (root) {
   "use strict";
-  const ACTIONS = new Set(["click", "type", "select", "scroll", "navigate", "back", "wait", "done", "ask_user"]);
+  const ACTIONS = new Set(["plan", "failed", "click", "type", "select", "scroll", "navigate", "back", "wait", "done", "ask_user"]);
   const SENSITIVE = /\b(buy|purchase|pay|checkout|place order|confirm order|delete|remove|erase|send|publish|post|submit|subscribe|unsubscribe|transfer|upload|download|install|sign in|log in|sign out|log out|accept|agree|authorize|grant|save|apply|cancel subscription)\b/i;
   function safeURL(value) {
     const url = new URL(value);
@@ -14,6 +14,7 @@
     if (["click", "type", "select"].includes(action.action)) {
       const target = snapshot.controls.find(item => item.id === action.target);
       if (!target) throw new Error("The requested control is no longer available. Ask again.");
+      if (target.type === "code-editor" && (action.action !== "type" || !action.text.trim() || /^\s*`{3}/.test(action.text))) throw new Error("Expected a complete plain-text solution for the code editor.");
       if (target.sensitive) throw new Error("Please enter passwords, payment details, and verification codes yourself.");
       if (target.type === "file" || target.download) throw new Error("Please handle file uploads and downloads yourself.");
       if (action.action === "click" && target.href) safeURL(target.href);
@@ -27,6 +28,7 @@
     if (["done", "ask_user", "scroll", "wait", "back"].includes(action.action)) return false;
     if (reviewAll || action.confirm) return true;
     const target = action.control || {};
+    if (target.type === "code-editor" || /\b(run|execute|submit)\b/i.test([target.label,target.context].join(" "))) return true;
     return SENSITIVE.test([action.note, target.label, target.type, target.href, target.context].join(" ")) || target.type === "submit";
   }
   function isDirectPlayRequest(task) {
