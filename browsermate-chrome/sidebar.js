@@ -6,7 +6,8 @@
   let catalogGeneration = 0, catalogMessage = "", lastCheck = 0;
   let localError = "", localStatus = "Connecting to the Chrome extension…";
   function feedback() {
-    let message = localError || localStatus || currentState?.status || "Ready when you are";
+    const reviewVoice = voice?.isVoice($("task").value) && !currentState?.running;
+    let message = localError || localStatus || (reviewVoice && "Review the voice request and press Send.") || currentState?.status || "Ready when you are";
     if (!localError && !localStatus && currentState?.running && currentState.startedAt) message += ` · ${Math.max(0, Math.floor((Date.now() - currentState.startedAt) / 1000))}s elapsed`;
     $("feedback").textContent = message;
     $("feedback").classList.toggle("error", !!localError || !!currentState?.error);
@@ -28,18 +29,23 @@
     if(typeof chrome!=="undefined" && chrome.runtime?.id)showDiagnostic(error.diagnostic || {stage:"Sidebar",time:new Date().toISOString(),message:localError});
     feedback();
   }
+  let voice;
+  let savingSetting = false;
   function controls() {
-    const busy = currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy;
+    const busy = savingSetting || currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy;
     const paused = currentState?.enabled === false;
     const power = $("power");
     power.textContent = paused ? "Resume" : "Pause";
     power.disabled = !connected || pendingToggle || testing;
     $("clear-history").disabled = !connected || busy;
-    $("start").disabled = !connected || busy || paused;
+    voice?.update(!connected || busy || paused);
+    $("start").disabled = !connected || busy || paused || !!voice?.busy();
     $("stop").disabled = !currentState?.running;
     $("save-settings").disabled = !connected || busy || paused;
     $("forget-key").disabled = !connected || busy;
     $("forget-key").hidden = !currentState?.hasKey && currentState?.keyring?.gemini !== "retry";
+    $("turbo").disabled = !connected || busy;
+    $("auto-approve").disabled = !connected || busy;
     $("provider").disabled = !connected || busy;
     $("router-save").disabled = !connected || busy || paused || !$("router-model").value;
     $("router-refresh").disabled = !connected || busy || paused || catalogLoading || !currentState?.routerConnected;
@@ -109,6 +115,10 @@
     const catalogChanged = currentState?.routerCatalogRevision !== state.routerCatalogRevision ||
       currentState?.routerConnected !== state.routerConnected || currentState?.enabled !== state.enabled;
     currentState = state;
+    voice.render(state);
+    $("turbo").checked = state.turbo !== false;
+    $("auto-approve").checked = !!state.autoApprove;
+    $("review-label").hidden = mode !== "act" || !!state.autoApprove;
     showDiagnostic(state.lastError);
     $("provider").value = state.provider || "gemini";
     $("provider").options[0].textContent = state.hasKey ? "Google Gemini · Connected" : "Google Gemini · API key";
@@ -165,7 +175,20 @@
     const notice = $("task-notice");
     const noticeChanged = notice.textContent !== (state.taskNotice || "");
     if (noticeChanged) notice.textContent = state.taskNotice || "";
-    notice.hidden = !state.taskNotice;
+    const help = $("task-help");
+    const prompt = !state.running && state.taskHelp;
+    const showHelp = prompt && (help.hidden || newTurn);
+    notice.hidden = !state.taskNotice || !!prompt;
+    help.hidden = !prompt;
+    $("answer").hidden = !!prompt && state.answer === prompt.reason;
+    if (prompt) {
+      if (showHelp) {
+        $("help-title").textContent = prompt.title;
+        $("help-reason").textContent = prompt.reason;
+        $("help-next").textContent = prompt.next || "";
+      }
+      $("edit-task").hidden = !prompt.edit;
+    }
     $("result").hidden = !state.question;
     $("copy").hidden = !state.answer || state.running;
     document.body.classList.toggle("answered", !!state.question || !!chats.length);
@@ -183,6 +206,7 @@
     }
     $("usage").textContent = state.calls ? `${state.calls} AI call${state.calls === 1 ? "" : "s"} this task${state.tokens ? ` · ${state.tokens.toLocaleString()} tokens reported` : ""}` : "";
     if (review) reveal($("approval"));
+    else if (showHelp && $("settings").hidden) reveal(help);
     else if (noticeChanged && state.taskNotice && $("settings").hidden && (finished || followOutput)) reveal(notice);
     else if ($("settings").hidden && (newTurn || (followOutput && (answerChanged || finished)))) {
       scroller.scrollTop = scroller.scrollHeight;
@@ -192,10 +216,11 @@
     mode = value;
     document.body.classList.toggle("acting", mode === "act");
     for (const name of ["answer", "act"]) { $(`${name}-mode`).classList.toggle("selected", name === mode); $(`${name}-mode`).setAttribute("aria-pressed", String(name === mode)); }
-    $("review-label").hidden = mode !== "act";
+    $("review-label").hidden = mode !== "act" || !!currentState?.autoApprove;
     resizeComposer();
     $("start").title = mode === "act" ? "Run task" : "Ask page";
     $("start").setAttribute("aria-label", $("start").title);
+    refreshTarget();
     $("task").placeholder = mode === "act" ? "Describe a task…" : "Ask about this page…";
     renderCatalog(currentState?.routerModel);
     if (mode === "act" && currentState?.provider === "openrouter" && currentState.routerConnected &&
@@ -225,6 +250,15 @@
     if (follow) scroller.scrollTop = scroller.scrollHeight;
   }
   $("task").oninput = resizeComposer;
+  $("dismiss-help").onclick = () => send({type:"dismissTaskHelp",turnId:currentState.turnId}).catch(report);
+  $("edit-task").onclick = () => {
+    if (currentState?.running || !currentState?.taskHelp?.edit || voice?.busy()) return;
+    const task = $("task");
+    if (!task.value) task.value = currentState.question;
+    setMode("act");
+    task.focus();
+    task.setSelectionRange(task.value.length,task.value.length);
+  };
   window.addEventListener("resize", resizeComposer);
   $("copy-error").onclick=async()=>{
     try{await navigator.clipboard.writeText($("error-report").value);$("error-copy-status").textContent="Copied. Paste this report into the chat.";}
@@ -333,6 +367,23 @@
     if ($("settings").hidden) { const main=document.querySelector("main"); main.scrollTop=main.scrollHeight; }
     if (!$("settings").hidden) { reveal($("settings")); if(currentState?.provider==="openrouter") loadCatalog(); }
   };
+  async function saveSwitch(id, type, setting) {
+    const enabled = $(id).checked;
+    savingSetting = true;
+    controls();
+    try {
+      const result = await send({type, enabled});
+      render(result.state);
+    } catch (error) {
+      $(id).checked = !!currentState?.[setting];
+      report(error);
+    } finally {
+      savingSetting = false;
+      controls();
+    }
+  }
+  $("auto-approve").onchange = () => saveSwitch("auto-approve","setAutoApprove","autoApprove");
+  $("turbo").onchange = () => saveSwitch("turbo","setTurbo","turbo");
   $("power").onclick = async () => {
     if (!connected || pendingToggle) return;
     pendingToggle = true; controls();
@@ -362,6 +413,7 @@
   $("forget-key").onclick = async () => { try { render((await send({type: "settings", clearKey: true},20000)).state); $("api-key").value = ""; } catch (error) { report(error); } };
   let targetRevision=0;
   function pageLabel(tab){
+    if (BrowsermatePolicy.blankTab(tab?.url)) return "New tab";
     try{const url=new URL(tab?.url);return ["http:","https:"].includes(url.protocol)?url.hostname:url.protocol==="chrome:"?"Chrome internal page":url.protocol==="chrome-extension:"?"Extension page":url.protocol==="file:"?"Local file":"Unsupported page";}
     catch{return "No page address available";}
   }
@@ -371,38 +423,71 @@
     const [tab]=await chrome.tabs.query({active:true,windowId:owner.id});
     return tab;
   }
-  async function refreshTarget(){
-    const revision=++targetRevision;
-    try{const tab=await currentPage();if(revision===targetRevision)$("target-page").textContent="Page: "+pageLabel(tab);}
-    catch{if(revision===targetRevision)$("target-page").textContent="Page: unavailable — choose a page";}
+  function showTarget(tab) {
+    const issue = mode === "act" && BrowsermatePolicy.blankStart(tab) ? "" : BrowsermatePolicy.pageIssue(tab?.url);
+    $("target-page").textContent = "Page: " + pageLabel(tab);
+    $("page-hint").hidden = !issue;
+    $("page-hint").textContent = !issue ? "" : BrowsermatePolicy.blankTab(tab?.url)
+      ? "Switch to Do a task to open a site or search. To ask about a website, use Choose page."
+      : issue + " Open a website or use Choose page.";
+    if (!issue && tab.active && tab.id !== pickerSource) $("page-picker").hidden = true;
+    return issue;
   }
-  $("choose-page").onclick=async()=>{
-    try{
-      const owner=await chrome.windows.getCurrent();
-      const tabs=await chrome.tabs.query({windowId:owner.id});
-      const eligible=tabs.filter(tab=>/^https?:\/\//i.test(tab.url||""));
-      $("target-tab").replaceChildren(...eligible.map(tab=>{
-        const option=document.createElement("option");option.value=String(tab.id);option.textContent=`${pageLabel(tab)} · ${tab.title||"Untitled"}`;option.selected=tab.active;return option;
-      }));
-      $("page-picker").hidden=false;
-      if(!eligible.length)report(new Error("No website tabs found in this Chrome window. Open a website in this window, then click Choose page again."));
-    }catch(error){report(error);}
-  };
+  let pickerSource;
+  async function refreshTarget(){
+    const revision = ++targetRevision;
+    try {
+      const tab = await currentPage();
+      if (revision === targetRevision) showTarget(tab);
+    } catch {
+      if (revision === targetRevision) showTarget(null);
+    }
+  }
+  async function chooseWebsite() {
+    const owner = await chrome.windows.getCurrent();
+    const tabs = await chrome.tabs.query({windowId:owner.id});
+    const eligible = tabs.filter(tab => !BrowsermatePolicy.pageIssue(tab.url));
+    pickerSource = tabs.find(tab=>tab.active)?.id;
+    $("target-tab").replaceChildren(...eligible.map(tab => {
+      const option = document.createElement("option");
+      option.value = String(tab.id);
+      option.textContent = pageLabel(tab) + " · " + (tab.title || "Untitled");
+      option.selected = tab.active;
+      return option;
+    }));
+    $("page-picker").hidden = !eligible.length;
+    if (!eligible.length) {
+      $("page-hint").hidden = false;
+      $("page-hint").textContent = "Open a website in this window, then send your prompt again.";
+      reveal($("page-hint"));
+    } else {
+      reveal($("page-picker"));
+      $("target-tab").focus({preventScroll:true});
+    }
+  }
+  $("choose-page").onclick = () => chooseWebsite().catch(report);
   $("use-page").onclick=async()=>{
     try{
       if(!$("target-tab").value)throw new Error("Choose a website tab first.");
-      const owner=await chrome.windows.getCurrent(),tab=await chrome.tabs.get(Number($("target-tab").value));
+      const owner=await chrome.windows.getCurrent(),tab=await chrome.tabs.get(Number($("target-tab").value)).catch(()=>null);
+      if (!tab) return await chooseWebsite();
       if(tab.windowId!==owner.id)throw new Error("That page moved to another window. Choose a page again.");
-      if(!/^https?:\/\//i.test(tab.url||""))throw new Error("That tab is no longer a website. Choose a page again.");
+      if (BrowsermatePolicy.pageIssue(tab.url)) return await chooseWebsite();
       await chrome.tabs.update(tab.id,{active:true});$("page-picker").hidden=true;await refreshTarget();$("task").focus();
     }catch(error){report(error);}
   };
   chrome.tabs.onActivated.addListener(()=>{refreshTarget();});
   chrome.tabs.onUpdated.addListener((id,change,tab)=>{if(tab.active&&(change.url||change.status))refreshTarget();});
   window.addEventListener("focus",()=>{refreshTarget();});
+  voice = setupVoice({storage:chrome.storage, currentPage, mode:() => mode, controls, report,
+    clearError() { localError = ""; feedback(); }
+  });
   $("start").onclick = async () => {
     if (!connected || pendingCommand || currentState?.running || currentState?.enabled === false) return;
-    if (!hasCredential(currentState)) {
+    const {tabRequest,switchFirst,follow,command,local} = BrowsermatePolicy.taskRequest(mode, $("task").value);
+    if (!hasCredential(currentState) && !local && !BrowsermatePolicy.localCandidate(mode, follow, {
+      turbo:currentState.turbo,voice:voice.isVoice($("task").value),deep:$("deep").checked,image:$("image").checked
+    })) {
       $("settings").hidden=false;
       if(currentState?.provider==="openrouter"){$("router-signin").focus();report(new Error("Sign in to OpenRouter in Settings first."));}
       else {$("api-key").focus();report(new Error("Add your API key in Settings, then click Save & test connection."));}
@@ -410,13 +495,17 @@
     }
     if (!$("task").value.trim()) { report(new Error("Type a question or task first.")); $("task").focus(); return; }
     const draft = $("task").value;
-    const request = {type:"start", task:draft, mode, image:$("image").checked, deep:$("deep").checked, reviewAll:$("review-all").checked};
+    const request = {type:"start", task:draft, voice:voice.isVoice(draft), mode, image:$("image").checked, deep:$("deep").checked, reviewAll:$("review-all").checked};
     pendingCommand = true; localError = ""; localStatus = "Starting your request…"; controls(); feedback();
     try {
       const tab=await currentPage();
-      $("target-page").textContent="Page: "+pageLabel(tab);
+      if (showTarget(tab) && !tabRequest && !switchFirst && !command) {
+        await chooseWebsite();
+        return;
+      }
       const result = await send({...request, windowId, tabId:tab?.id});
       if (result.ok) {
+        voice.started(result.state);
         if ($("task").value === draft) $("task").value = "";
         $("settings").hidden = true;
         $("page-picker").hidden = true;

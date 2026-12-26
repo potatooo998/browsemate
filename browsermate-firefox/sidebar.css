@@ -111,7 +111,7 @@ header { padding-block:9px }
 #chat-entries strong { white-space:pre-wrap; line-height:1.6 }
 .reply,#answer { white-space:pre-wrap; line-height:1.65; font-size:15px }
 .reply pre,#answer pre { white-space:pre; overflow:auto; font:13px/1.55 monospace; background:#101010; margin:0 }
-#result button,#chat-entries button { margin:6px 0 0; color:var(--muted); min-height:30px; padding:4px 10px }
+#result > button,#chat-entries button { margin:6px 0 0; color:var(--muted); min-height:30px; padding:4px 10px }
 #approval { border:1px solid #494949; padding:12px; border-radius:16px }
 #approval-text:empty { display:none }
 #approval-text { max-height:24vh; overflow:auto; font-size:12px }
@@ -195,3 +195,49 @@ header { padding-block:9px }
   background:var(--surface); color:#ddd; font-size:13px; white-space:pre-line; overflow-wrap:anywhere;
 }
 #task-notice::first-line { font-weight:600; color:white }
+#task-help { padding:14px; margin-block:10px; background:var(--surface); border:1px solid #565046; border-radius:14px }
+#help-title { font-size:16px; color:#ffdda3 }
+#task-help p { margin-top:7px; white-space:pre-line; font-size:13px }
+#help-next { color:#ccc }
+#help-next:empty { display:none }
+#task-help .row { margin:13px 0 0 }
+
+#page-picker label { margin-top:0 }
+#page-picker select { text-overflow:ellipsis }
+#page-picker:not([hidden]) ~ #welcome { display:none }
+
+.task-approvals { border-bottom:1px solid var(--line); margin-bottom:16px }
+#settings .task-approvals label { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0; cursor:pointer; font-size:14px }
+input[role=switch] { appearance:none; flex:none; width:38px; height:22px; padding:3px; margin:0; border-radius:12px; background:#555; cursor:pointer }
+input[role=switch]::before { content:""; display:block; background:#eee; width:16px; height:16px; border-radius:50% }
+input[role=switch]:checked { background:#fff }
+input[role=switch]:checked::before { background:#171717; transform:translateX(16px) }
+input[role=switch]:disabled { cursor:default; opacity:.55 }
+@media (prefers-reduced-motion:no-preference) {
+  input[role=switch]::before { transition:transform .15s }
+}
+
+#voice-options { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:16px }
+#settings #voice-options p { margin:0 }
+#voice-bar { display:flex; align-items:center; gap:8px; font-size:12px; margin-top:6px }
+#voice-status { min-width:0; overflow-wrap:anywhere }
+#voice-cancel { margin-left:auto; padding:4px 9px; flex:none }
+#mic:not([hidden]) ~ button { margin-left:0 }
+#mic { background:#383838; border-color:#535353 }
+#mic[aria-pressed=true] { background:#ddd; color:#111 }
+#wave { display:flex; gap:2px; align-items:center; height:20px }
+#wave i { width:2px; height:12px; background:currentColor; border-radius:4px }
+#wave i:nth-child(odd) { height:6px; animation-delay:-.35s }
+#wave i:nth-child(3) { height:18px; animation-delay:-.6s }
+@media (prefers-reduced-motion:no-preference) {
+  #wave.active i { animation-name:pulse-voice; animation-duration:.7s; animation-iteration-count:infinite; animation-direction:alternate }
+  @keyframes pulse-voice { to { transform:scaleY(.35) } }
+}
+@media (max-width:380px) {
+  .toolbar label span { display:none }
+  .toolbar label { padding:0; width:36px }
+}
+@media (max-width:250px) {
+  .toolbar { gap:3px }
+  .toolbar button,.toolbar label { width:32px; padding:0 }
+}

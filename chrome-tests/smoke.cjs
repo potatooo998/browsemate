@@ -20,7 +20,18 @@ sys.stdout.buffer.write(struct.pack("=I",len(b))+b)
 `,{mode:0o700});
 fs.mkdirSync(path.join(profile,"NativeMessagingHosts"));
 fs.writeFileSync(path.join(profile,"NativeMessagingHosts",host+".json"),JSON.stringify({name:host,type:"stdio",description:"Temporary test",allowed_origins:[origin],path:fixture}));
-const server=http.createServer((req,res)=>{res.setHeader("Content-Type","text/html");res.end('<title>Example</title><h1>Local page</h1><button onclick="this.textContent=\'Done\'">Submit</button>')});
+const server=http.createServer((req,res)=>{
+ if(req.url==="/slow.png") {
+   const deadline=setTimeout(()=>res.end(),15000);
+   res.on("close",()=>clearTimeout(deadline));
+   return;
+ }
+ res.setHeader("Content-Type","text/html");
+ if(req.url==="/books")return res.end(`<title>Example</title><img src="/slow.png">
+   <button disabled onclick="this.textContent='Opened '+document.readyState">Open</button>
+   <script>setTimeout(()=>document.querySelector('button').disabled=false,250)</script>`);
+ res.end('<title>Example</title><h1>Local page</h1><button onclick="this.textContent=\'Done\'">Submit</button>');
+});
 let context;
 (async()=>{
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
@@ -56,16 +67,23 @@ let context;
       self.goals??=[];
       self.goals.push(input.currentStep?.number||0);
       if(input.currentStep?.number===2 && !input.retry) return Response.json({error:{code:503,message:"Temporary outage"}},{status:503});
-      const action={action:input.currentStep?"done":"plan",target:"",confirm:false,note:"",
+      const action={action:input.currentStep?"done":"plan",target:input.currentStep?"Example":"",confirm:false,note:"",
         text:!input.currentStep?"Read title\nExplain title":input.currentStep.number===1?"Example":"Explanation"};
       return Response.json({choices:[{message:{content:JSON.stringify(action)},finish_reason:"stop"}]});
     }
-    const action=input.page.controls[0].label==="Submit"?{action:"click",target:"1",text:"",note:"Submit",confirm:true}:{action:"done",target:"",text:"Verified",note:"",confirm:false};
+    const action=input.page.controls[0].label==="Submit"?{action:"click",target:"1",text:"",note:"Submit",confirm:true}:{action:"done",target:"Done",text:"Verified",note:"",confirm:false};
     return Response.json({choices:[{message:{content:JSON.stringify(action)},finish_reason:"stop"}]});
    };
    BrowsermateRouter.signIn=async()=>"fixture-only";
  });
  const send=(type,values={})=>ui.evaluate(msg=>chrome.runtime.sendMessage(msg),{type,...values});
+ assert.equal(await ui.isChecked("#turbo"),true);
+ await ui.uncheck("#turbo");
+ await ui.waitForFunction(()=>!document.querySelector("#turbo").disabled);
+ assert.equal((await send("getState")).state.turbo,false);
+ await ui.check("#turbo");
+ await ui.waitForFunction(()=>!document.querySelector("#turbo").disabled);
+ assert.equal((await send("getState")).state.turbo,true);
  await ui.locator("#router-signin").click();
  await ui.waitForFunction(()=>document.querySelector("#router-model").options.length===2);
  await ui.selectOption("#router-model","vendor/test:free");
@@ -99,7 +117,15 @@ let context;
  await ui.click("#answer-mode");
  await ui.locator(".toolbar label").first().click();
  await ui.fill("#task","Read this page");
- await site.bringToFront();
+ await ui.click("#start");
+ await ui.waitForSelector("#page-picker");
+ assert.equal(await ui.locator("#task").inputValue(),"Read this page");
+ assert.equal(await ui.locator("#target-tab option").count(),1);
+ assert.equal((await send("getState")).state.calls,0);
+ await ui.click("#use-page");
+ await ui.waitForSelector("#page-hint",{state:"hidden"});
+ assert.equal(await ui.locator("#task").inputValue(),"Read this page");
+ console.log("Restricted page recovery and preserved draft verified");
  await ui.evaluate(()=>document.querySelector("#start").click());
  await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="Seen Example");
  assert.equal(await ui.locator("#task").inputValue(),"");
@@ -119,7 +145,21 @@ let context;
  assert.equal(await ui.evaluate(()=>scrollY),0);
  console.log(await ui.evaluate(()=>[...document.querySelectorAll("*")].filter(el=>el.getBoundingClientRect().bottom+scrollY>innerHeight+1).map(el=>[el.tagName,el.id,el.getBoundingClientRect().bottom+scrollY]).slice(0,12)));
  await ui.screenshot({path:"/tmp/chrome-bm-chat.png"});
+ await ui.click("#settings-toggle");
+ assert.equal(await ui.isChecked("#auto-approve"),false);
+ await ui.check("#auto-approve");
+ await ui.waitForFunction(()=>!document.querySelector("#auto-approve").disabled);
+ assert.equal((await send("getState")).state.autoApprove,true);
+ await ui.click("#settings-toggle");
+ await ui.click("#act-mode");
+ assert.equal(await ui.isVisible("#review-label"),false);
+ await site.reload();
  await site.bringToFront();
+ await ui.evaluate(()=>{document.querySelector("#task").value="Press the button again";document.querySelector("#start").click()});
+ await ui.waitForFunction(()=>document.querySelector("#question-echo").textContent==="Press the button again" && document.querySelector("#answer").textContent==="Verified");
+ assert.equal(await site.locator("button").textContent(),"Done");
+ assert.equal(await ui.isVisible("#approval"),false);
+ console.log("Automatic approval verified for a model-flagged Submit button");
  await ui.evaluate(()=>{document.querySelector("#act-mode").click();document.querySelector("#task").value="Read then explain";document.querySelector("#start").click()});
  await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="Explanation");
  assert.deepEqual(await worker.evaluate(()=>self.goals),[0,1,2,2]);
@@ -135,7 +175,11 @@ let context;
  assert.equal(await worker.evaluate(()=>self.failures),8);
  const notices=await ui.evaluate(()=>window.notices);
  for(let i=1;i<=7;i++) assert.ok(notices.some(n=>n.includes("Retry "+i+" of 7") && n.includes("Temporary service error "+i)),JSON.stringify(notices));
- assert.match(await ui.locator("#task-notice").innerText(),/HTTP 500 · Temporary service error 8/);
+ assert.match(await ui.locator("#task-notice").textContent(),/HTTP 500 · Temporary service error 8/);
+ await ui.waitForSelector("#task-help");
+ assert.match(await ui.locator("#help-reason").innerText(),/model provider/);
+ assert.match(await ui.locator("#help-next").innerText(),/remaining work/);
+ assert.equal(await ui.isVisible("#task-notice"),false);
  await ui.bringToFront();
  await ui.screenshot({path:"/tmp/bm-retry.png"});
  const details=ui.locator("#error-details");
@@ -146,7 +190,94 @@ let context;
  assert.match(await ui.locator("#error-report").inputValue(),/Temporary service error 8/);
  await details.locator("summary").click();
  assert.equal(await ui.locator("#error-report").isVisible(),false);
- console.log("Seven retries, collapsed report and click-to-expand verified");
+ await ui.click("#edit-task");
+ assert.equal(await ui.inputValue("#task"),"Test retries");
+ await ui.fill("#task","Keep this draft");
+ await ui.click("#edit-task");
+ assert.equal(await ui.inputValue("#task"),"Keep this draft");
+ await ui.click("#dismiss-help");
+ await ui.waitForSelector("#task-help",{state:"hidden"});
+ assert.equal(await worker.evaluate(()=>self.failures),8);
+ await ui.fill("#task","");
+ console.log("Seven retries, failure prompt, draft preservation, dismissal and diagnostic details verified");
+ await site.bringToFront();
+ await site.evaluate(()=>{
+   const button=document.querySelector("button");
+   button.textContent="Load";
+   button.onclick=()=>{
+     document.body.setAttribute("aria-busy","true");
+     button.textContent="Loading";
+     setTimeout(()=>{
+       button.textContent="Ready";
+       document.body.removeAttribute("aria-busy");
+     },250);
+   };
+ });
+ const rendered=await worker.evaluate(async()=>{
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   await loadPageTools(tab.id);
+   const before=await readPage(tab.id);
+   const action=BrowsermatePolicy.validateAction({action:"click",target:"1"},before);
+   const dispatch=await performAction(tab.id,action,before);
+   await loadPageTools(tab.id);
+   const after=await readPage(tab.id);
+   return [dispatch.settling,before.controls[0].label,after.controls[0].label];
+ });
+ assert.deepEqual(rendered,[true,"Load","Ready"]);
+ console.log("Delayed page update verified before the next decision");
+ await site.evaluate(()=>{
+   document.body.innerHTML='<button aria-controls="choices">Actions</button>' +
+     '<div id="choices" role="menu" style="display:none"><div role="menuitem">Details</div></div>' +
+     '<span role="progressbar">Unrelated background operation</span>';
+   document.querySelector("button").onclick=()=>setTimeout(()=>{
+     document.querySelector("#choices").style.display="block";
+   },50);
+ });
+ const menu=await worker.evaluate(async()=>{
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   const before=await readPage(tab.id);
+   const request=BrowsermatePolicy.routine("Open the Actions menu");
+   const action=BrowsermatePolicy.routineControl(request,before);
+   await performAction(tab.id,{...action,turbo:true},before);
+   const after=await readPage(tab.id);
+   return [before.controls[0].state,after.controls[0].state,after.controls[1].label,after.renderWaitMs];
+ });
+ assert.deepEqual(menu.slice(0,3),["Actions expanded=false","Actions expanded=true","Details"]);
+ assert.ok(menu[3]<400,"Ready disclosure waited for the full 500 ms timeout");
+ console.log("CSS-only menu expansion confirmed without waiting on an unrelated progress indicator");
+ await site.evaluate(()=>{
+   document.body.innerHTML='<button><svg><title>Continue</title></svg></button><form><button>Next</button></form>'+
+   '<span id="name">Expand</span><div role="menuitem" aria-labelledby="name" tabindex="0" aria-expanded="false">+</div>'+
+   '<fieldset disabled><button>Disabled</button></fieldset>';
+   document.querySelector('[role="menuitem"]').onclick=e=>e.target.setAttribute("aria-expanded","true");
+ });
+ const buttons=await worker.evaluate(async()=>{
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   const before=await readPage(tab.id);
+   const action=BrowsermatePolicy.directControl("Press the Expand button",before);
+   await performAction(tab.id,action,before);
+   const after=await readPage(tab.id);
+   return [before.controls.map(c=>[c.label,c.type]),after.controls[2].state];
+ });
+ assert.deepEqual(buttons,[[["Continue","button"],["Next","submit"],["Expand","menuitem"]],"Expand expanded=true"]);
+ console.log("Icon, named menu control, disabled fieldset and real form submission detection verified");
+ await site.evaluate(()=>{
+   document.body.innerHTML='<input aria-label="Title"><textarea aria-label="Description"></textarea>';
+ });
+ const guarded=await worker.evaluate(async()=>{
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   const before=await readPage(tab.id);
+   const action=BrowsermatePolicy.validateAction({action:"type",target:"1",text:"Sample"},before);
+   await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{
+     document.querySelector("textarea").value="User draft";
+   }});
+   try {await performAction(tab.id,{...action,group:before.id,turbo:true},before);return false;}
+   catch(error){return /target changed/.test(error.message);}
+ });
+ assert.equal(guarded,true);
+ assert.equal(await site.inputValue("input"),"");
+ assert.equal(await site.inputValue("textarea"),"User draft");
+ console.log("Grouped edit discarded after an intervening user edit");
  await context.route("https://leetcode.com/problems/test/",route=>route.fulfill({contentType:"text/html",body:`<div class="monaco-editor" style="width:350px;height:200px"><p class="view-line">starter</p></div>
  <script>let version=1;const root=document.querySelector(".monaco-editor");
  const model={id:"test",getVersionId:()=>version,getLanguageId:()=>"python",setValue:s=>{root.firstChild.textContent=s;version++},getValue:()=>root.firstChild.textContent};
@@ -164,18 +295,54 @@ let context;
  });
  assert.equal(check,"return 42");
  console.log("Monaco editor write + stale edit rejection verified");
+ await send("setProvider",{provider:"gemini"});
+ const destination="http://127.0.0.1:"+server.address().port+"/books";
+ await worker.evaluate(destination=>{
+   self.observations=[];
+   self.fetch=async(url,opts)=>{
+     const parts=JSON.parse(opts.body).contents[0].parts;
+     const {page}=JSON.parse(parts[0].text);
+     const button=page.controls[0];
+     self.observations.push([page.blank || false,page.url || "",parts.length,button?.label || "",!!page.loading]);
+     const action=page.blank?{action:"navigate",text:destination}:
+       !button?{action:"wait"}:button.label==="Open"?{action:"click",target:button.id}:{action:"done",target:button.label,text:"Found "+page.title};
+     return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({target:"",note:"",confirm:false,...action})}]},finishReason:"STOP"}]});
+   };
+ },destination);
+ const fresh=await ui.evaluate(()=>chrome.tabs.create({active:true}));
+ await ui.waitForFunction(()=>document.querySelector("#target-page").textContent==="Page: New tab");
+ await ui.evaluate(()=>{
+   document.querySelector("#act-mode").click();
+   document.querySelector("#image").checked=true;
+   document.querySelector("#task").value="Open books";
+   document.querySelector("#start").click();
+ });
+ await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="Found Example").catch(async error=>{
+   console.error(await worker.evaluate(async()=>[self.observations,state.status,state.log,await chrome.tabs.query({active:true})]));
+   throw error;
+ });
+ assert.deepEqual(await worker.evaluate(()=>self.observations),[[true,"",1,"",false],[false,destination,2,"Open",true],[false,destination,2,"Opened interactive",true]]);
+ assert.equal(await ui.evaluate(async id=>(await chrome.tabs.get(id)).status,fresh.id),"loading");
+ await ui.evaluate(id=>chrome.tabs.remove(id),fresh.id);
+ await site.bringToFront();
+ console.log("New Tab, delayed button click and verification while an image is still loading passed");
  const session=await context.newCDPSession(site);
  let version;
  session.on("ServiceWorker.workerVersionUpdated",event=>{
     for(const row of event.versions) if(row.scriptURL===origin+"worker.js" && row.runningStatus==="running")version=row.versionId;
  });
  await session.send("ServiceWorker.enable");
+ await send("setTurbo",{enabled:false});
  await new Promise(r=>setTimeout(r,300));
  assert.ok(version);
  await session.send("ServiceWorker.stopWorker",{versionId:version});
  await new Promise(r=>setTimeout(r,500));
  const after=(await send("getState")).state;
- assert.equal(after.chats.length,3);
+ assert.equal(after.chats.length,5);
+ assert.equal(after.autoApprove,true);
+ assert.equal(after.turbo,false);
+ assert.equal((await send("setTurbo",{enabled:true})).state.turbo,true);
+ assert.equal((await send('setAutoApprove',{enabled:false})).state.autoApprove,false);
  assert.ok(after.routerConnected && after.hasKey);
  console.log("Session + logins restored after worker restart");
  await send("routerSignOut");

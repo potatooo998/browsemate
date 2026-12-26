@@ -123,7 +123,7 @@ function playerFixture(videos) {
 }
 function videoFixture(blocked = false) {
   return {
-    currentSrc:'https://example.test/video.webm', paused:true, ended:false, calls:0,
+    currentSrc:'https://example.test/video.webm', paused:true, ended:false, readyState:4, playbackRate:1, calls:0,
     getBoundingClientRect: () => ({width:400,height:250,top:0,left:0,right:400,bottom:250}),
     play() { this.calls++; if (blocked) return Promise.reject(new DOMException('Not allowed', 'NotAllowedError')); this.paused=false; return Promise.resolve(); }
   };
@@ -138,12 +138,47 @@ test('never guesses between two visible players', async () => {
   assert.equal(await playerFixture([a,b]).play(), 'no-single-video');
   assert.equal(a.calls + b.calls, 0);
 });
+test('video evidence distinguishes buffering, ended, failed and replaced players', async()=>{
+  const media=videoFixture();
+  const {content}=playerFixture([media]);
+  const page=content.snapshot();
+  assert.equal(page.video,"paused");
+  assert.equal(JSON.stringify(page).includes(media.currentSrc),false);
+  media.currentSrc="https://example.test/replacement.webm";
+  assert.equal(await content.playVisibleVideo(page.id),"changed");
+  assert.equal(media.calls,0);
+  media.paused=false;
+  media.readyState=2;
+  assert.equal(content.snapshot().video,"buffering");
+  assert.equal(policy.hasEvidence({text:"video=playing",video:"paused"},"video=playing"),false);
+  media.readyState=4;
+  assert.equal(policy.hasEvidence(content.snapshot(),"video=playing"),true);
+  media.ended=true;
+  assert.equal(content.snapshot().video,"ended");
+  media.error={};
+  assert.equal(content.snapshot().video,"unavailable");
+});
+test('only a playback decision for a paused or ended player can use native play',()=>{
+  const ai=provider(()=>assert.fail("No requests"));
+  const input={mode:"act",task:"Start video playback",snapshot:{...snapshot,video:"paused"},allowPlay:true};
+  const actions=config=>ai.body(config).generationConfig.responseSchema.properties.action.enum;
+  assert.ok(actions(input).includes("play"));
+  assert.equal(policy.validateAction({action:"play"},input.snapshot).action,"play");
+  assert.ok(!actions({...input,allowPlay:false}).includes("play"));
+  assert.ok(!actions({...input,pendingAction:{action:"click"}}).includes("play"));
+  assert.ok(!actions({...input,verifyOnly:true}).includes("play"));
+  for(const video of ["playing","multiple","ad","buffering",undefined]) {
+    const page={...snapshot,video};
+    assert.ok(!actions({...input,snapshot:page}).includes("play"));
+    assert.throws(()=>policy.validateAction({action:"play"},page));
+  }
+});
 test('reports browser-blocked playback without retrying', async () => {
   const video = videoFixture(true);
   assert.equal(await playerFixture([video]).play(), 'blocked');
   assert.equal(video.calls, 1);
 });
-test('a direct playback task returns a verified status without an AI call or screenshot', async () => {
+for (const automatic of [false,true]) test('direct playback without an AI call or screenshot, auto-approve='+automatic, async () => {
   const event = {addListener() {}};
   const url = 'https://example.test/watch';
   let listener, result, seenRun = false;
@@ -159,7 +194,9 @@ test('a direct playback task returns a verified status without an AI call or scr
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../background.js'),'utf8'),context);
   const send=(type,rest)=>listener({type,...rest},{id:browser.runtime.id,url:browser.runtime.getURL('sidebar.html')});
   assert.equal((await send('settings',{key:'test-key',model:'test'})).ok,true);
-  assert.equal((await send('start',{task:'Play this video',mode:'act',image:true})).ok,true);
+  assert.equal((await send('getState')).state.autoApprove,false);
+  if (automatic) assert.equal((await send('setAutoApprove',{enabled:true})).state.autoApprove,true);
+  assert.equal((await send('start',{task:'Play this video',mode:'act',image:true,reviewAll:automatic})).ok,true);
   let timer;
   try {
     const timeout = new Promise((_, reject) => {timer=setTimeout(()=>reject(Error('No completion status')),1000);});
@@ -232,7 +269,7 @@ test('does not report playback when Firefox blocked it', async () => {
   assert.match(result.answer,/Firefox blocked playback/);
 });
 
-function sessionFixture({saved = {}, generate, query, timer=setTimeout} = {}) {
+function sessionFixture({saved = {}, generate, query, executeScript, timer=setTimeout} = {}) {
   const event = {addListener() {}}, writes = [];
   let calls = 0, reads = 0, listener, nextFinished;
   const browser = {
@@ -240,7 +277,7 @@ function sessionFixture({saved = {}, generate, query, timer=setTimeout} = {}) {
     runtime:{id:'fixture',getURL:n=>'moz-extension://fixture/'+n,onMessage:{addListener(fn){listener=fn;}},
       sendMessage:async({state})=>{if(!state.running && nextFinished){const cb=nextFinished;nextFinished=null;cb();}}},
     tabs:{onActivated:event,onRemoved:event,query:query||(async()=>[{id:1,windowId:1,url:'https://example.test/',status:'complete'}]),
-      executeScript:async(id,options)=>{reads++;return options.file?[]:[{url:'https://example.test/'}];}},
+      executeScript:executeScript || (async(id,options)=>{reads++;return options.file?[]:[{url:'https://example.test/',title:'Title',text:'Contact information'}];})},
     browserAction:{onClicked:event}
   };
   const ai = {DEFAULT_MODEL:'test',call:async (key,model,input,signal) => {
@@ -668,7 +705,7 @@ test("coding task reads the starter, waits for approval, writes once and verifie
       return {action:{action:"type",target:"code",text:solution}};
     }
     assert.equal(input.snapshot.coding.visibleCode,solution);
-    return {action:{action:"done",text:"Solution inserted."}};
+    return {action:{action:"done",text:"Solution inserted.",target:solution}};
   }};
   const context=vm.createContext({browser,BrowsermatePolicy:policy,BrowsermateAI:ai,setTimeout,clearTimeout,AbortController,DOMException,performance,URL});
   vm.runInContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),context);
@@ -795,7 +832,7 @@ test("task plans send one goal per call, preserve results and retry only the fai
     if(input.planOnly)return {action:{action:"plan",text:"1. Read title\n2. Explain it"}};
     if(input.currentStep.number===1)return {action:{action:"done",text:"Title"}};
     if(!input.retry)throw Error("temporary network failure");
-    return {action:{action:"done",text:"Explained"}};
+    return {action:{action:"done",text:"Explained",target:"Title"}};
   });
   assert.equal(state.answer,"Explained");
   assert.deepEqual(seen.map(x=>x.currentStep?.goal),[undefined,"Read title","Explain it","Explain it"]);
@@ -843,10 +880,170 @@ test("a seventh retry can succeed, then the next goal receives its own retry bud
     if(input.planOnly) return {action:{action:"plan",text:"Read title\nExplain it"}};
     const i=input.currentStep.number-1;
     if(++calls[i]<8) throw Error("Temporary failure "+calls[i]);
-    return {action:{action:"done",text:i===0?"Title":"Explained"}};
+    return {action:{action:"done",target:"Title",text:i===0?"Title":"Explained"}};
   });
   assert.deepEqual(calls,[8,8]);
   assert.equal(state.taskNotice,"");
   assert.equal(state.answer,"Explained");
   assert.equal(state.error,false);
+});
+
+test("restricted pages offer recovery without disclosing URLs",()=>{
+  for(const url of ["about:newtab","file:///private","moz-extension://test/page","https://user:pass@example.com","https://addons.mozilla.org/","invalid"]) {
+    assert.ok(policy.pageIssue(url));
+    assert.throws(()=>policy.safeURL(url),e=>e.pageUnavailable && e.message.includes("Choose page") && !e.message.includes(url));
+  }
+  assert.equal(policy.pageIssue("https://example.test"),"");
+});
+test("relative page links resolve safely and unsupported destinations can be replanned",()=>{
+  const page={url:"https://example.test/start"};
+  assert.equal(policy.validateAction({action:"navigate",text:"/next"},page).text,"https://example.test/next");
+  assert.throws(()=>policy.validateAction({action:"navigate",text:"javascript:void(0)"},page),error=>error.invalidLink);
+});
+test("an invalid model link gets a fresh decision without executing the link",async()=>{
+  const state=await taskFixture(async input=>input.retry ?
+    {action:{action:"done",text:"Found on this page",target:"Contact information"}} :
+    {action:{action:"navigate",text:"mailto:person@example.com"}},"Find the contact");
+  assert.equal(state.calls,2);
+  assert.equal(state.answer,"Found on this page");
+});
+
+test("only explicit task commands request a new tab",()=>{
+  assert.equal(policy.newTabRequest("answer","Open a new tab"),null);
+  assert.equal(policy.newTabRequest("act","Do not open a new tab"),null);
+  assert.equal(policy.newTabRequest("act","Open a new table"),null);
+  assert.deepEqual(policy.newTabRequest("act","Please open a new tab."),{url:"",task:""});
+  assert.equal(policy.newTabRequest("act","Open example.org in a new tab").url,"https://example.org");
+  assert.equal(policy.newTabRequest("act","Open a new tab and then search for books").task,"search for books");
+  assert.equal(policy.newTabRequest("act","In a new tab, play music on YouTube").task,"play music on YouTube");
+  assert.equal(policy.blankTab("about:config"),false);
+  assert.equal(policy.blankTab("about:newtab"),true);
+});
+
+test("a new tab stays in the task window, and switching away cancels before navigation",async()=>{
+  let activate,listener,resolveDecision,decisionStarted;
+  const started=new Promise(resolve=>decisionStarted=resolve);
+  const event={addListener(){}};
+  let tab={windowId:7,id:8,url:"https://example.org/"};
+  const tabs={
+    onActivated:{addListener:fn=>activate=fn},onRemoved:event,query:async()=>[tab],
+    create:async options=>{
+      assert.equal(options.active,false);
+      assert.equal(options.windowId,7);
+      return {id:9,windowId:7,url:"about:blank"};
+    },
+    update:async(id,options)=>{
+      assert.equal(id,9);assert.equal(options.active,true);
+      tab={id,windowId:7,url:"about:blank"};
+      activate({windowId:7,tabId:id});return tab;
+    },
+    executeScript:()=>assert.fail("must never script the blank page"),
+    captureVisibleTab:()=>assert.fail("must never capture the blank page")
+  };
+  const browser={tabs,storage:{local:{get:async()=>({provider:"gemini"}),set:async()=>{}}},
+    runtime:{id:"fixture",getURL:n=>"moz-extension://fixture/"+n,onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{}},
+    browserAction:{onClicked:event}};
+  const ai={DEFAULT_MODEL:"test",call:async(key,model,input,signal)=>{
+    decisionStarted({input,signal});
+    return new Promise(r=>resolveDecision=r);
+  }};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../background.js"),"utf8"),
+    {browser,BrowsermatePolicy:policy,BrowsermateAI:ai,setTimeout,clearTimeout,AbortController,DOMException,performance,URL});
+  const send=(type,data)=>listener({type,...data},{id:browser.runtime.id,url:browser.runtime.getURL("sidebar.html")});
+  await send("settings",{key:"fixture"});
+  assert.ok((await send("start",{task:"Open a new tab and search for books",mode:"act",image:true,tabId:8,windowId:7})).ok);
+  const {input,signal}=await started;
+  assert.equal(input.snapshot.blank,true);
+  assert.equal(input.task,"search for books");
+  activate({windowId:7,tabId:8});
+  assert.ok(signal.aborted);
+  resolveDecision({action:{action:"navigate",text:"https://example.org/"}});
+  assert.match((await send("getState")).state.status,/switched tabs/);
+});
+
+async function navigationFixture(changes, dispatchError) {
+  let opened = false;
+  const pages = [], clicks = [], reasons = [];
+  const tab = {id:1,windowId:1,url:"https://example.test/0",status:"complete"};
+  const f = sessionFixture({
+    timer:(fn,ms)=>setTimeout(fn,ms<=6000?1:ms),
+    query:async()=>[{...tab}],
+    executeScript:async(id,options)=>{
+      if (options.file) return [];
+      if (options.code.includes(".snapshot()")) {
+        const key = String(pages.length);
+        pages.push(tab.url);
+        return [{id:key,url:tab.url,text:opened?"Opened":"Closed",controls:[{id:key,type:"button",label:"More"}]}];
+      }
+      if (options.code.includes(".isCurrent(")) return [true];
+      opened = dispatchError !== "The page changed. Please ask again.";
+      if (dispatchError) {
+        const message = dispatchError;
+        dispatchError = null;
+        throw new Error(message);
+      }
+      clicks.push(options.code);
+      return [];
+    },
+    generate:async input=>{
+      if (input.history.length) return {action:{action:"done",text:"Opened"}};
+      reasons.push(input.retry);
+      if (pages.length <= changes) tab.url = "https://example.test/" + pages.length;
+      return {action:{action:"click",target:input.snapshot.controls[0].id}};
+    }
+  });
+  await f.send("settings",{key:"test-key"});
+  const idle = f.waitUntilIdle();
+  assert.ok((await f.send("start",{mode:"act",task:"Click More",deep:true})).ok);
+  await idle;
+  return {state:(await f.send("getState")).state,pages,clicks,reasons};
+}
+
+test("navigation before dispatch refreshes the page and can succeed on retry seven",async()=>{
+  const {state,pages,clicks,reasons}=await navigationFixture(7);
+  assert.equal(state.answer,"Opened");
+  assert.equal(state.error,false);
+  assert.equal(new Set(pages).size,8);
+  assert.equal(clicks.length,1);
+  assert.match(clicks[0],/"target":"7"/);
+  assert.equal(reasons.length,8);
+  assert.ok(reasons.slice(1).every(reason=>reason.includes("page navigated")));
+  assert.ok(state.log.some(line=>line.includes("Retry 7 of 7")));
+});
+
+test("continuous navigation exhausts exactly seven retries without dispatching a stale action",async()=>{
+  const {state,pages,clicks}=await navigationFixture(Infinity);
+  assert.equal(pages.length,8);
+  assert.equal(state.calls,8);
+  assert.equal(clicks.length,0);
+  assert.equal(state.lastError.automatic_retry,true);
+  assert.equal(state.lastError.step_retries,7);
+  assert.match(state.taskNotice,/Stopped after 7 retries\nThe page navigated before the action/);
+});
+
+test("retry pre-action failures and verify unknown outcomes without another click",async()=>{
+  const stale=await navigationFixture(0,"The page changed. Please ask again.");
+  assert.equal(stale.state.answer,"Opened");
+  assert.equal(stale.reasons.length,2);
+  assert.equal(stale.clicks.length,1);
+  const unknown=await navigationFixture(0,"Connection lost after clicking");
+  assert.equal(unknown.state.error,false);
+  assert.equal(unknown.state.answer,"Opened");
+  assert.equal(unknown.state.calls,2);
+  assert.equal(unknown.pages.length,3);
+  assert.equal(unknown.clicks.length,0);
+  assert.ok(unknown.state.log.some(item=>item.includes("Verifying previous action")));
+});
+
+test("only pending actions accept read-only verification through OpenRouter",async()=>{
+  const action={action:"verified",target:"",text:"Receipt 21 is visible.",note:"",confirm:false};
+  const router=routerFixture(async()=>Response.json({choices:[{message:{content:JSON.stringify(action)}}]}));
+  const [raw]=router.modelsFrom([modelFixture("vendor/json","0",["text"],["response_format"])]);
+  const model=router.endpointModel(raw,{endpoints:[{status:0,tag:"test",pricing:{prompt:0,completion:0},supported_parameters:["response_format","max_tokens"]}]});
+  const input={mode:"act",snapshot,task:"Find the receipt"};
+  const call=input=>router.call("fixture",model,input,new AbortController().signal,()=>{});
+  await assert.rejects(call(input),/invalid action/);
+  assert.throws(()=>policy.validateAction(action,snapshot),/unsupported/);
+  assert.equal((await call({...input,pendingAction:{action:"click",target:"Submit"}})).action.action,"verified");
+  assert.equal(policy.validateAction(action,snapshot,true).action,"verified");
 });

@@ -14,11 +14,59 @@
 <details id="error-details" hidden><summary>Last error details</summary><p class="hint">Copy this report when asking for help. Request bodies and screenshots are omitted; known credentials and request text are redacted. Review provider messages before sharing. Kept for this Firefox session only.</p><button id="copy-error" type="button">Copy error details</button><p id="error-copy-status" class="hint" role="status"></p><textarea id="error-report" aria-label="Error diagnostic report" readonly rows="12" spellcheck="false"></textarea></details>
 <section id="install-help" hidden><h2>Load this as a Firefox extension</h2><p>This file is only the interface. It cannot read or control a tab when opened as a webpage.</p><ol><li>Open Firefox and enter <code>about:debugging#/runtime/this-firefox</code>.</li><li>Click <strong>Load Temporary Add-on</strong> and select <code>manifest.json</code> from this folder.</li><li>Open a website and press <strong>Alt+Shift+B</strong>.</li></ol></section>
 <section id="settings" hidden>
+  <div class="task-approvals">
+    <label for="turbo">Turbo mode
+      <input type="checkbox" role="switch" id="turbo" aria-describedby="turbo-hint" checked disabled>
+    </label>
+    <p class="hint" id="turbo-hint">Run routine commands locally and group up to six low-risk actions per AI request. Approval settings still apply.</p>
+  </div>
+  <div class="task-approvals">
+    <label for="auto-approve">Auto-approve all task actions
+      <input type="checkbox" role="switch" id="auto-approve" aria-describedby="approval-hint" disabled>
+    </label>
+    <p class="hint" id="approval-hint">Browsermate will act without asking, including playing videos, clicking buttons, submitting forms, making purchases and deleting items.</p>
+  </div>
+  <section class="task-approvals">
+    <label>Voice assistant<input type="checkbox" role="switch" id="voice-enabled" disabled></label>
+    <p class="hint">Tap the mic to speak in the selected mode. Audio stays on this device. Sent text goes to your AI provider.</p>
+    <div id="voice-options" hidden>
+      <label for="voice-device">Microphone</label>
+      <select id="voice-device"><option value="">System default</option></select>
+      <button type="button" id="voice-test">Test microphone</button>
+      <p class="hint">Speak for 3 seconds to hear a local playback. More inputs may appear after you allow microphone access.</p>
+      <p class="hint">Clear requests send after a pause. Check uncertain wording or an existing draft and press Send.</p>
+      <label>Show Play reply button<input type="checkbox" role="switch" id="voice-speak" checked></label>
+      <label for="voice-language">Recognition language</label>
+      <select id="voice-language"><option value="auto">Auto-detect</option><option value="en">English</option><option value="hi">Hindi</option><option value="kn">Kannada</option><option value="ta">Tamil</option><option value="te">Telugu</option><option value="ml">Malayalam</option><option value="mr">Marathi</option><option value="bn">Bengali</option><option value="gu">Gujarati</option><option value="ur">Urdu</option><option value="fr">French</option><option value="es">Spanish</option><option value="de">German</option><option value="it">Italian</option><option value="pt">Portuguese</option><option value="zh">Chinese</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="ar">Arabic</option><option value="ru">Russian</option></select>
+      <p class="hint">For English speech, select English for the fastest results. Live transcription uses the Linux voice helper. See README for setup.</p>
+      <label for="voice-speed">Speaking speed</label>
+      <select id="voice-speed"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
+    </div>
+  </section>
   <h2>Provider &amp; model</h2>
   <button id="cancel-signin" type="button" hidden>Cancel connection</button>
   <label for="provider">AI provider</label>
-  <select id="provider"><option value="gemini">Google Gemini · API key</option><option value="openrouter">OpenRouter · account sign-in</option></select>
+  <select id="provider"><option value="gemini">Google Gemini · API key</option><option value="openrouter">OpenRouter · account sign-in</option><option value="chatgpt">ChatGPT · account sign-in</option></select>
   <p id="connection-note" class="hint" role="status"></p>
+  <div id="gpt-settings" hidden>
+    <p id="gpt-status" class="hint" role="status"></p>
+    <div class="row">
+      <button type="button" id="gpt-login" class="primary">Sign in with ChatGPT</button>
+      <button type="button" id="gpt-logout" hidden>Sign out</button>
+      <button type="button" id="gpt-refresh">Refresh</button>
+    </div>
+    <div id="gpt-picker" hidden>
+      <label for="gpt-model">GPT model</label>
+      <select id="gpt-model"></select>
+      <div id="gpt-fast-option" class="task-approvals" hidden>
+        <label>Fast mode for tasks<input type="checkbox" role="switch" id="gpt-fast" aria-describedby="gpt-fast-hint"></label>
+        <p id="gpt-fast-hint" class="hint">Uses more of your plan or credits. Applies to Do a task and its retries for this model until Firefox restarts or you sign out.</p>
+      </div>
+      <div class="row"><button type="button" id="gpt-save" class="primary">Use this model</button></div>
+    </div>
+    <p class="hint">Uses your ChatGPT account through Codex. Tasks and retries count toward your plan and can use eligible credits. No API key is needed.</p>
+    <p class="hint">Your prompt, page context and any selected screenshot go to OpenAI. <a href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noreferrer">Check usage and credits ↗</a></p>
+  </div>
   <div id="gemini-settings">
   <label for="api-key">API key</label><input id="api-key" type="password" placeholder="Paste your key" autocomplete="off">
   <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noreferrer">Sign in to Google AI Studio &amp; get a key ↗</a>
@@ -44,6 +92,8 @@
   </div>
   <p id="version" class="hint"></p>
 </section>
+<p id="page-hint" class="hint" role="status" hidden></p>
+<div id="page-picker" hidden><label for="target-tab">Open website in this window</label><select id="target-tab"></select><button id="use-page" type="button">Use this page</button></div>
 <section id="welcome">
   <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4C11 11 12 12 19 13C12 14 11 15 10 22C9 15 8 14 1 13C8 12 9 11 10 4ZM19 1v7m-3.5-3.5h7"/></svg>
   <h2>How can I help?</h2>
@@ -59,6 +109,18 @@
   <p id="question-echo"></p>
   <div id="answer" aria-live="polite"></div>
   <p id="task-notice" role="status" hidden></p>
+  <section id="task-help" aria-labelledby="help-title" hidden>
+    <div role="alert">
+      <h2 id="help-title"></h2>
+      <p id="help-reason"></p>
+      <p id="help-next"></p>
+    </div>
+    <div class="row">
+      <button type="button" id="edit-task" class="small primary">Edit task</button>
+      <button type="button" id="dismiss-help" class="small">Dismiss</button>
+    </div>
+  </section>
+  <button type="button" id="play-reply" class="small" hidden>Play reply</button>
   <button id="copy" class="small" hidden>Copy</button>
 </section>
 <section id="approval" hidden><h2>Review next action</h2><p id="approval-description"></p><pre id="approval-text"></pre><div class="row"><button id="approve" class="primary">Allow action</button><button id="decline">Stop task</button></div></section>
@@ -67,19 +129,24 @@
 </main>
 <footer class="composer" aria-label="Ask Browsermate">
 <div class="page-target"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span id="target-page">Page: checking…</span><button id="choose-page" type="button" class="small">Choose page</button></div>
-<div id="page-picker" hidden><label for="target-tab">Open website in this window</label><select id="target-tab"></select><button id="use-page" type="button">Use this page</button></div>
 <div class="mode" role="group" aria-label="Mode"><button id="answer-mode" class="selected" aria-pressed="true">Ask about page</button><button id="act-mode" aria-pressed="false">Do a task</button></div>
 <div class="input-box">
   <label for="task" class="sr-only">Your question or task</label>
   <textarea id="task" rows="1" maxlength="12000" placeholder="Ask about this page…" aria-describedby="shortcut"></textarea>
   <label class="review" id="review-label" hidden><input id="review-all" type="checkbox"> Review every action before it runs</label>
+  <div id="voice-bar" hidden>
+    <span id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    <span role="status" id="voice-status"></span>
+    <button id="voice-cancel" class="small" type="button">Cancel</button>
+  </div>
   <div class="toolbar">
     <label title="Include screenshot"><input id="image" type="checkbox" aria-label="Include screenshot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg><span>Screenshot</span></label>
     <label title="Think deeper"><input id="deep" type="checkbox" aria-label="Think deeper"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4"/></svg><span>Think</span></label>
+    <button id="mic" hidden disabled type="button" title="Enable voice assistant in Settings" aria-label="Enable voice assistant in Settings"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg></button>
     <button id="start" class="primary" title="Ask page" aria-label="Ask page" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
     <button id="stop" class="primary" title="Stop" aria-label="Stop" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
   </div>
 </div>
 <p id="shortcut" class="hint">Enter to send · Shift+Enter for a new line</p>
 </footer>
-<script src="sidebar.js"></script></body></html>
+<script src="policy.js"></script><script src="voice/stream.js"></script><script src="voice.js"></script><script src="sidebar.js"></script></body></html>

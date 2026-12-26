@@ -1,8 +1,44 @@
 # Browsermate for Firefox
 
-A lightweight Linux-friendly Firefox extension with a sidebar for asking about webpages and carrying out browser tasks. Plain JavaScript, HTML and CSS; no local AI model or subscription to this app. OpenRouter and Gemini run entirely in the extension. A small Linux keyring helper remembers provider credentials across restarts. Without it, both logins work for the current session.
+Browsermate is a Linux Firefox sidebar for questions and browser tasks. Choose ChatGPT through Codex, OpenRouter, or Gemini.
 
-## Remembering connections (0.1.17)
+## Turbo mode in 0.1.39
+
+**Settings → Turbo mode** is on by default. It accelerates typed requests in **Do a task** with **Think** and **Screenshot** off. You can switch it off between tasks. Your browser profile remembers the setting. Approval preferences stay separate.
+
+Try these commands on a page with matching visible controls.
+
+- `Open the More menu then click Details`
+- `Open YouTube and search for red pandas`
+- `Fill these fields using Blue Sky for Title, Plan a hike for Description`
+- `Set City to Kyoto then choose English from Language then click Details`
+- `Expand the Details section` or `Scroll to the bottom`
+- `Search YouTube for red pandas` or `Look up red pandas on Bing`
+
+Supported commands can run with zero model requests, even without a connected provider. Local searches still send the query to the chosen search site. An explicit request to open Google, YouTube, Bing or DuckDuckGo and search there goes straight to that service’s results. Standalone web searches default to Google. Browsermate listens for the requested control to become available and checks the result on the page. If it cannot verify a command locally, it can consult your connected model or ask for help.
+
+For a list of up to 20 exact “value for label” pairs, Turbo checks every visible target before starting. It verifies the previous edits before each change and checks the whole list again at the end. Existing text, ambiguous labels, conditional instructions and sensitive fields are excluded from this shortcut. When you request a menu by name, Browsermate checks its expanded state and can act as soon as a matching control becomes available.
+
+Open **Activity** after a task to see the total duration, time spent reading pages, acting, waiting and reviewing, retry count and individual model request times. **Local decisions** counts action or verification decisions that skipped an AI request. It does not estimate how many calls another version would have made. Timings come from the task you ran, with no extra model requests. The total includes some additional processing and values are rounded.
+
+A model can propose up to six independent edits, dropdown choices or named toggles at once. Browsermate checks the current document, each target and earlier results before continuing. Navigation, a changed form or a required approval invalidates queued actions. Submissions are excluded from groups. For routine decisions, Browsermate prioritizes relevant visible text, controls and recent results. If that leaves out needed context, it can request another decision with the full observation.
+
+## ChatGPT account
+
+1. Install [Codex CLI](https://developers.openai.com/codex/cli/) and Python 3 on Linux. With Codex on your PATH, run `python3 -I native/chatgpt.py --install` from this folder. This helper is separate from the Gemini and OpenRouter keyring helper. Run the installer again when upgrading to 0.1.39 or if your Codex executable moves. Reopen the sidebar and select **Refresh** to see the available models and speed options.
+2. Load the extension using the Firefox instructions below. Go to **Settings → AI provider → ChatGPT**. Select **Sign in with ChatGPT** and finish the OpenAI sign-in flow in the new tab.
+3. Choose a GPT model and click **Use this model**. Return to the website you want to use. Choose **Ask about page** or **Do a task**. Models marked **Vision** accept screenshots. **Refresh** checks the connection and model list.
+4. **Sign out** disconnects the ChatGPT session used by Browsermate. Switching providers preserves that session.
+
+For GPT‑6.3 Astra, choose **Fast mode for tasks** before clicking **Use this model** if you want the [Codex Fast tier](https://learn.chatgpt.com/docs/agent-configuration/speed). This switch appears only when Codex advertises Fast for the selected model. It starts off because it can consume more plan usage or credits. It applies to **Do a task** and its retries for that model during the current extension session. Signing out, reloading the extension or restarting Firefox resets it. **Ask about page** keeps its usual speed. Leave **Think** off for routine tasks.
+
+[Codex access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) depends on your ChatGPT account and workspace settings. Model availability can vary. Each request, task step and retry may consume included usage or eligible credits. Check **Settings → Usage** in ChatGPT and the [OpenAI rate card](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business). Browsermate does not purchase credits, set billing preferences or switch to API-key billing.
+
+The Linux helper runs the [Codex app server](https://developers.openai.com/codex/app-server/) through Firefox native messaging. It registers only for Browsermate's extension ID. A separate Codex profile in `~/.local/share/browsermate/chatgpt` stores the sign-in credentials on disk under your Linux user. Firefox profiles under that same Linux user share this login. Use **Sign out** before removing the helper. Your normal Codex profile is separate.
+
+Each GPT request uses a fresh ephemeral thread with no built-in or MCP tools. The helper checks the account before each request. With the updated helper, Turbo can reuse a successful status check’s connection for the first task and keep it available for up to 60 seconds of inactivity. **Codex setup** in Activity is the part of a request spent preparing the app server, checking the account and opening the thread before generation. Older helpers can still run tasks but may omit setup timings and start a separate connection after a status check. Each new task starts with its own prompt and empty task history. Stop, Pause, sign-out, switching providers or switching off Turbo closes the connection. With Turbo off, the task connection closes when the task ends. Turbo leaves the separate **Fast mode for tasks** setting unchanged. With **Think** off, routine tasks use low reasoning effort when the model supports it. Coding pages keep the model’s default effort. Browsermate sends the prompt, visible page context, task history and any enabled screenshot to OpenAI. It checks proposed actions before acting. ChatGPT shows the completed answer when ready. The helper needs a version of Codex that supports isolated dynamic tools. The local integration was tested with CLI 0.179.0.
+
+## Remembering Gemini and OpenRouter connections
 
 On Linux, the included helper uses Python 3 and the libsecret `secret-tool` utility. If the helper has not been installed for this Linux account, run `python3 -I native/keyring.py --install` once from this folder. It installs a per-user Firefox native messaging host under `~/.local/lib/browsermate/` and registers it in `~/.mozilla/native-messaging-hosts/`. The helper allows the Browsermate extension ID and handles only the two provider entries.
 
@@ -15,18 +51,19 @@ If the desktop keyring is unavailable, Browsermate labels new logins as session-
 1. Open Firefox and enter `about:debugging#/runtime/this-firefox` in the address bar.
 2. Click **Load Temporary Add-on…** and choose `manifest.json` from this folder.
 3. Open an ordinary website. Click Browsermate in the Extensions menu, or press **Alt+Shift+B** to open the sidebar.
-4. In Settings choose **OpenRouter** for account sign-in or **Gemini** with your AI Studio API key. Choose a model before asking.
+4. In Settings choose **ChatGPT** or **OpenRouter** for account sign-in or **Gemini** with your AI Studio API key. Choose a model before asking.
 5. Choose **Ask about page** or **Do a task**, enter your instruction, and click the send arrow. **Enter** also starts it; **Shift+Enter** adds a new line.
 
 This is an unsigned development extension. Firefox's temporary install lasts until restart; load it again afterward. Permanent installation in standard Firefox requires Mozilla signing, which has not been performed. No browser security preferences need to be disabled. See [Mozilla's temporary installation instructions](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/).
 
 ## What it does
 
-- **Ask about page:** reads visible page text and controls and streams your selected provider’s answer. Enable **Include screenshot** for diagrams, pictures, canvas text or other visual questions.
-- **Do a task:** reads the current page, chooses one action, performs it, then checks the resulting page. Supported actions: click ordinary buttons/links, replace text in fields, select dropdown options, scroll, navigate to HTTP(S) URLs and go back.
+- **Ask about page:** reads visible page text and controls and displays your selected provider’s answer. Enable **Include screenshot** for diagrams, pictures, canvas text or other visual questions.
+- **Do a task:** reads the current page and checks the result of each action before continuing. Supported actions: click ordinary buttons/links, replace text in fields, select dropdown options, scroll, navigate to HTTP(S) URLs and go back.
 - Shows a grayscale click marker, progress, activity log, AI call count and reported token usage. It controls page elements, not your physical OS mouse pointer.
-- Tasks are limited to **8 AI decisions** and one tab. A tab switch or Stop cancels the task. It never follows you to a different active tab.
-- Flags likely consequential actions (purchases, sending, deleting, form submissions and account changes) for confirmation, using both the model and local checks. Detection cannot cover every custom website. Enable **Review every action** to approve every click, edit and navigation. Passwords, payment details and verification codes must be entered manually.
+- In **Do a task**, try `Open a new tab`, `Open example.org in a new tab`, or `Open a new tab and search for books`. Browsermate selects its new tab and continues there. Opening a blank tab or an explicit web address works locally. More complex requests use the configured AI provider. You can also start a navigation task from a blank Firefox tab.
+- Browsermate controls one tab at a time. You can request a tab switch in a command. Switching tabs yourself or pressing Stop cancels the task.
+- By default, flags likely consequential actions (purchases, sending, deleting, form submissions and account changes) for confirmation, using both the model and local checks. Detection cannot cover every custom website. Enable **Review every action** to approve every click, edit and navigation. Passwords, payment details and verification codes must be entered manually.
 
 For an ordinary visible video on the page, choose **Do a task** and type `Play this video`. When exactly one compatible video is visible, Browsermate can try playback directly without calling Gemini or sending page data. If Firefox blocks playback, click the player manually. Embedded iframe players and sites with custom playback controls are not guaranteed. **Review every action** keeps the regular review workflow instead of this shortcut.
 
@@ -36,7 +73,7 @@ For YouTube, try `Play a video about Python lists on YouTube` in **Do a task** m
 
 Text-only mode is the default and fastest. The prompt stays at the bottom while answers scroll above it. The first response chunk displays immediately; later updates are batched briefly to reduce sidebar redraws. Browsermate cannot control Gemini's network or model latency. It sends a compact description of the visible page, without taking periodic screenshots. If selected, a screenshot is captured only when a question or action step needs it. This replaces the earlier desktop screenshot design: the browser can read page text directly.
 
-There are **no background AI calls or background screenshots**. Ask mode uses one AI request. Simple tasks normally use up to eight decisions, or 16 on LeetCode. Planned tasks can use up to 25 decisions plus retries. Stop aborts the local request; Google may still count a request already received. A failed task step can be retried up to seven times. Paid fallback is disabled.
+There are **no background AI calls or background screenshots**. Ask mode uses one AI request. Each goal in task mode gets its own bounded set of decisions and checks, described under Multi-step tasks. Stop aborts the local request. The provider may still count a request already received. Paid fallback is disabled.
 
 The default model is `gemini-4-hydrogen` with low thinking effort. **Think deeper** uses high effort and usually takes longer. Settings allow a Gemini model ID supporting images, thinking levels and structured output. [Google documents Hydrogen's capabilities](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen) and its [free tier](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen). Availability and quotas depend on your API project. These docs were checked December 17, 2026.
 
@@ -45,7 +82,7 @@ Use a project **without billing** if you want free-only access. The extension ca
 ## Data and permissions
 
 - Reads only the active task tab when explicitly requested. Firefox requires broad website access (`<all_urls>`) for reliable screenshot capture across navigation; the app itself restricts reading and actions to HTTP(S) webpages. It has no always-running content scripts and no capture timer.
-- Sends the instruction, visible page text/control descriptions, recent action results, and optional screenshot to the selected provider: Google or OpenRouter and its selected model provider, over HTTPS. No Browsermate relay server is used. Google's free tier may use content to improve its products; see [Google's terms](https://aistudio.google.com/docs/terms).
+- Sends the instruction, visible page text/control descriptions, recent action results, and optional screenshot to OpenAI through Codex, Google, or OpenRouter and its selected model provider. No Browsermate relay server is used. Google's free tier may use content to improve its products; see [Google's terms](https://aistudio.google.com/docs/terms).
 - Provider keys are held in the background process and saved in the Linux desktop keyring when available. Firefox preferences contain provider and model choices and pause state. Keys are excluded from sidebar state, logs and URLs.
 - Chat history keeps up to 20 completed exchanges in memory. It survives closing and reopening the sidebar, but not restarting Firefox or reloading the extension. Saved chats are not sent as context to Gemini. Use **Clear history** at the top of the thread to remove them; screenshots are not retained. Browser/OS memory management may use swap.
 - **Pause** in the sidebar header stops any active task, blocks new tasks and page capture, and leaves the add-on installed. A request already sent may still consume quota. **Resume** turns it back on.
@@ -76,7 +113,7 @@ If OpenRouter fails, open **Last error details → Copy error details** and past
 
 Browsermate omits request bodies, screenshots and arbitrary response fields, masks known credentials and supplied request text, and displays the report as plain text. Review provider messages before sharing. No report is automatically uploaded.
 
-The previous “This OpenRouter model is rate-limited” message was Browsermate’s generic label for HTTP 429 during inference. It did not identify the exact cause and did not mean sign-in had failed. OpenRouter or an upstream model provider may impose the limit. The old response body was discarded, so reproduce the error once with this version to collect its explanation. “No fallback” describes Browsermate’s settings: automatic retries and alternate-provider/model requests remain disabled. A new key does not necessarily remove an account or provider rate limit. Follow any Retry-After or reset information in the report; billing failures (402) and authentication failures (401) now have distinct guidance.
+The previous “This OpenRouter model is rate-limited” message was Browsermate’s generic label for HTTP 429 during inference. It did not identify the exact cause and did not mean sign-in had failed. OpenRouter or an upstream model provider may impose the limit. The old response body was discarded, so reproduce the error once with this version to collect its explanation. Automatic task retries use the selected model and provider. Browsermate never switches providers or models on its own. A new key does not necessarily remove an account or provider rate limit. Follow any Retry-After or reset information in the report; billing failures (402) and authentication failures (401) now have distinct guidance.
 
 ## Page selection and model settings (0.1.12)
 
@@ -95,7 +132,7 @@ Turn on **Screenshot** for the visible tab. With **Think** off, Browsermate trie
 
 ## Model availability
 
-The direct ChatGPT provider and native helper source have been removed. New installations default to OpenRouter; existing Gemini selections still work.
+New installations default to OpenRouter. You can also use Gemini or [connect your ChatGPT account through the Firefox helper](#chatgpt-account).
 
 The OpenRouter picker checks the current model catalog and each direct free model's provider metadata, with at most four metadata requests in parallel. It excludes models without active free providers. Questions need text output; tasks additionally require JSON mode or structured output; screenshots require image input. Switching mode or the screenshot option updates the picker. These checks send no prompts, page content or screenshots and do not make inference calls. The picker requests fresh data after sign-in, on reopening the sidebar or settings, and about every five minutes while settings are visible and idle. **Refresh list** checks immediately. If a refresh fails, the last list from this session is labeled as previous. If checks time out, verified results can still appear.
 
@@ -103,18 +140,96 @@ Requests are restricted to eligible free providers and capped at their advertise
 
 Provider metadata is an availability signal, not a successful inference test. A listed model may still hit a free quota, provider outage, account restriction or rate limit. No model is advertised as guaranteed to work. See [OpenRouter's endpoint metadata API](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model).
 
-To apply this update, reload Browsermate from `about:debugging#/runtime/this-firefox`, reopen the sidebar and check for version **0.1.21**. Logins from older memory-only versions need to be saved once in this release.
+To apply this update, reload Browsermate from `about:debugging#/runtime/this-firefox`, reopen the sidebar and check for version **0.1.39**. For ChatGPT, reinstall the included helper as described above.
 
 ## Conversation and coding tasks (0.1.16)
 
 Messages appear in chronological order. The composer clears after a request is accepted and preserves a newer draft. Scroll up to pause following a streaming answer. Previous turns remain visible for this session and are not automatically shared with the model.
 
-Open a LeetCode problem in Firefox, select **Do a task** and choose a task-capable model. For example, ask “Solve this problem in the selected language, run the examples and explain the result.” Keep the problem, starter code and test results visible. The model sees visible code and the editor language when available. The extension can replace code when a single visible Monaco editor exposes its API. Review the complete replacement before approving. Run and Submit controls require separate approvals when identified. On unsupported editors, the assistant is instructed to return a solution in chat. Check all generated code and results.
+Open a LeetCode problem in Firefox, select **Do a task** and choose a task-capable model. For example, ask “Solve this problem in the selected language, run the examples and explain the result.” Keep the problem, starter code and test results visible. The model sees visible code and the editor language when available. The extension can replace code when a single visible Monaco editor exposes its API. Review the complete replacement before approving. By default, Run and Submit controls require separate approvals when identified. On unsupported editors, the assistant is instructed to return a solution in chat. Check all generated code and results.
 
-The 60 automated tests include simulated editor updates, stale edit rejection and invalid JSON actions. Live LeetCode integration and model inference have not been verified.
+The 63 automated tests include simulated editor updates, stale edit rejection and invalid JSON actions. Live LeetCode integration and model inference have not been verified.
 
-## Multi-step tasks (0.1.21)
+## Tab commands and WhatsApp Web (0.1.35)
 
-In **Do a task**, describe the whole goal. Explicit sequences such as “find the documentation, then summarize the installation steps” request a plan first. For other requests the model can propose a plan when needed. Browsermate groups the work into two to six goals, sends one goal at a time with the original request, completed results and a fresh page observation, and records progress under **Activity**. The model checks the page and signals when each goal is complete. You can stop at any time.
+In **Do a task**, try “Open a new tab”, “Close this tab”, “Close tab 3”, “Switch to the YouTube tab”, “Next tab”, “Duplicate this tab” or “Reload this page”. Tab numbers start at 1 in the current window. Closing a tab requires approval by default. Closing the last tab opens a blank replacement to keep the window available. To continue on another tab, try “Switch to tab 2 then click Details”.
 
-Each subtask gets up to seven retries after the initial request. Browsermate reads the page again before retrying and shows the error and retry number below your prompt. Activity keeps the recent errors. This can send another screenshot if enabled and consume more provider quota. Browsermate does not retry denied approvals, invalid credentials, blocked requests or actions whose effects are uncertain. Long provider cooldowns still require waiting. **Ask about page** keeps its single-request behavior.
+For WhatsApp Web, use one exact contact name and a message. For example, type **WhatsApp Jane Doe: I’ll be there at 6!** or **Text Jane Doe on WhatsApp saying "On my way!"**. Browsermate opens WhatsApp Web or selects its tab in the current window. Sign in on the website if needed. Browsermate looks for a matching chat, checks the header, preserves existing drafts and verifies the text in the composer. By default it shows the recipient and draft for approval. Auto-approve skips this prompt. Declining leaves the unsent draft available for review.
+
+Browsermate checks for a new matching outgoing message with a sent indicator. If the result is unclear, check the chat before attempting another send. Login prompts, duplicate names or changes in the WhatsApp Web interface can require manual help.
+
+These standalone commands run locally without a model request. For ordinary web tasks with **Think** and **Screenshot** off, Browsermate can also handle exact typed commands locally when a single visible control matches and the result can be verified.
+
+## Task approvals
+
+**Settings → Auto-approve all task actions** is off by default. Turn it on between tasks to skip Browsermate approval prompts for all supported actions, including purchases, submissions, edits and deletions. The setting applies across providers and persists in this browser profile. Turn it off to restore normal approvals and the per-task review checkbox. Website and browser permissions still apply.
+
+## Acting while a page loads (0.1.33)
+
+**Do a task** can use visible, enabled controls while images and other resources are loading. Browsermate checks that the page and target are still current before acting. If the required control or result is missing, it can wait and check again. **Ask about page** still waits for the page to finish loading.
+
+## Starting from a new tab (0.1.32)
+
+Select **Do a task** on a blank or new tab and give a destination or search, such as “Open example.org”. Browsermate skips screenshots and page scripts on the blank tab. **Ask about page** still needs an open website.
+
+If the tab briefly goes blank during navigation, Browsermate waits for the website and retries the page check up to seven times. If an action might have gone through, it checks the result without repeating the action. Keep the same tab active.
+
+## Faster tasks and completion checks
+
+For routine work, leave **Think** off and enable **Screenshot** only when you need visual details. Browsermate checks when the page settles after an action and sends a shorter description for the next decision. OpenRouter requests prioritize lower latency among eligible free providers for the selected model when **Think** is off. Site loading and provider response times still affect speed.
+
+With **Think** off, Browsermate can use up to 20 numbered or bulleted goals directly, one per line. It also recognizes simple sequences such as “Click More then click Details”. These skip the planning request. For an explicit typed command such as “Open https://example.org”, Browsermate can navigate locally and check the destination URL. Approval settings still apply.
+
+Try `Type "Kyoto" into City then select "English" from Language` using the exact field and option labels. Browsermate checks that the fields kept the requested values. It can also verify a scroll, a changed toggle or a link that reaches its exact destination. It asks the model for help when a local check is inconclusive.
+
+Simple commands such as `Fill City with Kyoto` and `Open the Details link` can run locally. For a typed form request with several supplied values, one model reply can propose up to six independent text edits. Browsermate checks each target, applies your approval settings, and checks the previous edits before proceeding. A changed form stops the remaining edits. The final model check is read-only.
+
+### When details are missing
+
+In Turbo mode, try `Fill the form with Title "Blue Sky" and invent the rest`. Browsermate keeps the supplied title, labels fictional entries in its answer and leaves existing content alone. Review the draft and submit it yourself. If there are several matching fields or the form needs private details or a decision, Browsermate asks for help.
+
+With **Think** and **Screenshot** off, try typing `Fill in the title and description` on an empty draft form. If you leave out the content, Browsermate can enter a fictional community garden example in recognized creative fields such as a project title, description, summary or notes. It labels the samples, leaves existing values alone and stops before submission. Some sites save edits automatically. Use **Review every action** to inspect text before it goes on the page.
+
+For specific work, include the values you want. Browsermate asks for help when it needs real personal information, a login, a verification code, a permission or a decision it cannot make. Enter private details directly on the website. Check the page and give a new instruction for the remaining work.
+
+For other tasks, a plan or an intermediate result can include one suggested click, field edit or selection. Browsermate checks the result and reads the page again. It discards the suggestion if the page or controls changed, the target is ambiguous or the action needs special confirmation. This shortcut stays off during retries, uncertain outcomes and tasks that use **Think** or **Screenshot**. When a task used AI, **Activity** shows the total time waiting for model requests, including retries.
+
+## Multi-step tasks
+
+In **Do a task**, describe the whole request. For complex sequences the model can plan up to 20 goals. Each decision receives the original request, the current goal, previous results and a fresh page observation. **Activity** shows progress. You can stop at any time.
+
+Browsermate checks the model’s cited evidence against the page and reads it again before accepting completion. After an action, it looks for a new result such as a changed control, a retained edit or a confirmation message. If the outcome stays unclear, Browsermate shows where it stopped. Pages with no observable feedback may need manual review.
+
+Each goal starts with eight decisions, or 16 on a coding page. Browsermate allows four extra decisions and can extend further in groups of four while the page shows progress, up to 24 decisions per goal plus verification. Later goals get their own budget. When two identical attempts leave the page unchanged, Browsermate asks the model to find another route.
+
+If a click or edit might already have worked, Browsermate checks the page up to seven times without repeating that action. It can resume unfinished work once the page shows the result. If the outcome remains unclear, check the page before starting another task. Activity shows each check.
+
+Each failed step can get up to seven retries. Browsermate reads the page again before retrying and shows the error and retry number below your prompt. Activity keeps the recent errors. This can send another screenshot if enabled and consume more provider quota. Browsermate stops for denied approvals, invalid credentials, blocked pages, exhausted quotas and requests that need your input. Long provider cooldowns still require waiting. **Ask about page** keeps its single-request behavior.
+
+## Voice assistant (0.1.30)
+
+Enable **Settings → Voice assistant** to show the microphone beside Send. Turning it off hides the microphone. Select **Ask about page** or **Do a task**, then tap the microphone and allow access. Speak one request. Pause for about three quarters of a second or tap the microphone again to finish. Use **Cancel** or Escape to discard it. The microphone switches off when you finish or cancel. Speed and accuracy depend on your device, language and background noise.
+
+**Clear voice requests send automatically.** Review the draft and press Enter or Send if the words were uncertain, a correction changed the wording, the recording reached 30 seconds, there was already a draft, or the page or mode changed. The input clears after Browsermate accepts the request. If sending fails, the text stays available. The normal task approval rules still apply.
+
+**Play reply** starts speech only when clicked. Choose **Stop audio** or press Escape to interrupt it. You can hide the button in Voice assistant settings. System voices and their network usage depend on your browser and OS.
+
+### Faster local recognition on Linux
+
+For English speech, choose **Settings → Voice assistant → Recognition language → English**. With the helper installed, [Moonshine Small Streaming](https://github.com/moonshine-ai/moonshine) processes audio while you speak. The listening bar can show a partial sentence. Only the final result enters the text box. If the last recognition pass changes the words or there is no earlier reading to compare, review the text before sending.
+
+**Auto-detect** uses Whisper Tiny on the start of the request to choose the language. For speech in another language, the helper runs [multilingual Whisper Base](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base-q5_1.bin) after recording. Select your language explicitly if automatic detection is incorrect, especially for short requests.
+
+**One-time setup on another Linux computer** — Extract the ZIP, then run `python3 -I native/install_voice.py` from the extracted directory. Use Python 3 with uv or venv and pip. The installer downloads Python packages and models, checks the model files, and stores about 340 MB in `~/.local/lib/browsermate-voice`. One installation works for Browsermate in Firefox, Google Chrome and Chromium under this Linux account. Reopen the sidebar after setup. The helper runs only during a voice request. It uses no transcription service, API key or account credits.
+
+If the helper is missing, unavailable or fails, Browsermate uses its built-in Whisper Tiny recognizer. It can check unclear English with Whisper Base English. This fallback is slower and works offline with the same recording. To remove the helper, delete the `org.browsermate.voice.json` files in `~/.mozilla/native-messaging-hosts`, `~/.config/google-chrome/NativeMessagingHosts` and `~/.config/chromium/NativeMessagingHosts`, then remove `~/.local/lib/browsermate-voice`. Chrome and Chromium use your configured XDG config directory if set.
+
+### Reviewing voice input
+
+Local corrections turn phrases such as “open a new tap” into “open a new tab” and leave quoted text alone. When you submit an unedited voice request, the selected AI uses the sentence and visible page to interpret likely speech errors in the same request. Edit the draft to use your exact wording.
+
+Use **Settings → Voice assistant → Microphone** to choose your input. **Test microphone** records three seconds and plays them back locally without sending a command. After granting access, reopen the input list if needed. If you hear silence, static or desktop audio, select another microphone and repeat the test.
+
+Microphone audio is processed in memory and discarded. Only submitted text and the usual page context go to your chosen AI provider. Voice settings persist locally across providers. No separate transcription account is required.
+
+The voice folder includes the [Whisper Tiny multilingual model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-tiny-q5_1.bin) and [Whisper Base English](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en-q5_1.bin) (Q5_1), [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and the single-threaded [@fugood/node-whisper-wasm](https://www.npmjs.com/package/@fugood/node-whisper-wasm) 1.2.0-rc.3 runtime. MIT licenses are included in that folder.

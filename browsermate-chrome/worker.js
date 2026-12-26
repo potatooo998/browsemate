@@ -1,5 +1,5 @@
 "use strict";
-importScripts("policy.js","provider.js","openrouter.js","chromium.js","background.js");
+importScripts("policy.js","provider.js","openrouter.js","chromium.js","commands.js","background.js");
 
 chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:true});
 // Chromium can report -1 for the window of a SIDE_PANEL context. The panel

@@ -1,5 +1,5 @@
 "use strict";
-const sessionFields = ["chats","question","answer","turnId","calls","tokens","log","lastError","taskNotice"];
+const sessionFields = ["chats","question","answer","turnId","calls","tokens","log","lastError","taskNotice","taskHelp"];
 let fallbackKeys = {}, heartbeat;
 function syncSession() {
   if (state.running || state.routerBusy || catalogRequest) {
@@ -35,13 +35,15 @@ async function compactScreenshot(source) {
 }
 
 async function loadPageTools(tabId) {
-  await chrome.scripting.executeScript({target:{tabId},files:["content.js"]});
+  await chrome.scripting.executeScript({injectImmediately:true,target:{tabId},files:["content.js"]});
 }
 async function callPage(tabId,method,...args) {
-  const [frame] = await chrome.scripting.executeScript({target:{tabId},args:[method,args],
+  const [frame] = await chrome.scripting.executeScript({injectImmediately:true,target:{tabId},args:[method,args],
     func:async (method,args)=>{
       try {
         const tools=globalThis.__browsermate;
+        if(method==="snapshot" && !tools?.waitForChange) return {value:null};
+        if(!tools && method==="isCurrent") return {value:false};
         if(!tools) throw new Error("The page changed. Ask again.");
         return {value:await tools[method](...args)};
       } catch(e){return {error:String(e.message).slice(0,350)};}
@@ -91,8 +93,8 @@ chrome.tabs.onRemoved.addListener(id=>editorRefs.delete(id));
 async function readPage(tabId) {
   const snapshot=await callPage(tabId,"snapshot");
   editorRefs.delete(tabId);
-  if(snapshot.coding) {
-    const [frame]=await chrome.scripting.executeScript({target:{tabId},world:"MAIN",func:monacoOperation,args:[snapshot.url,null,null]});
+  if(snapshot?.coding) {
+    const [frame]=await chrome.scripting.executeScript({injectImmediately:true,target:{tabId},world:"MAIN",func:monacoOperation,args:[snapshot.url,null,null]});
     const ref=frame?.result;
     if(ref && Number.isSafeInteger(ref.version) && typeof ref.id==="string" && typeof ref.language==="string") {
       editorRefs.set(tabId,{snapshotId:snapshot.id,documentId:frame.documentId,expected:{id:ref.id,version:ref.version,language:ref.language}});
@@ -108,10 +110,10 @@ async function performAction(tabId,action,snapshot) {
   const editing=action.control?.type==="code-editor";
   if(editing || (ref && action.action==="click")) {
     if(!ref || snapshot.id!==ref.snapshotId) throw new Error("Editor changed. Check the page.");
-    const [frame]=await chrome.scripting.executeScript({target:{tabId,documentIds:[ref.documentId]},world:"MAIN",
+    const [frame]=await chrome.scripting.executeScript({injectImmediately:true,target:{tabId,documentIds:[ref.documentId]},world:"MAIN",
       func:monacoOperation,args:[snapshot.url,ref.expected,editing?action.text:null]});
     if(frame?.result!==true) throw new Error("Could not verify the editor. Check the solution before continuing.");
     if(editing) return;
   }
-  await callPage(tabId,"execute",action,snapshot.id);
+  return callPage(tabId,"execute",action,snapshot.id);
 }

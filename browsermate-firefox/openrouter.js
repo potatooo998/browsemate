@@ -217,7 +217,7 @@ globalThis.BrowsermateRouter = (() => {
       messages:[{role:"system",content:gemini.systemInstruction.parts[0].text},{role:"user",content}],
       provider:{allow_fallbacks:false,require_parameters:true}};
     if (model.reasoning && (input.deep || !model.optionalThinking)) body.reasoning={effort:input.deep?"high":"low",exclude:true};
-    if (input.image && !input.deep) body.provider.sort="latency";
+    if (!input.deep && (input.image || input.mode === "act")) body.provider.sort="latency";
     if (model.endpoints) {
       const endpoints=model.endpoints.filter(e=>input.mode!=="act" || (model.structured ? e.structured : e.jsonMode));
       if (!endpoints.length) throw new Error("No active free provider supports this request. Refresh the model list.");
@@ -226,12 +226,18 @@ globalThis.BrowsermateRouter = (() => {
       if (!endpoints.every(e=>e.reasoning)) delete body.reasoning;
     }
     if (model.free) body.provider.max_price={prompt:0,completion:0,request:0,image:0};
-    if (input.mode==="act") body.response_format=!model.structured ? {type:"json_object"} : {type:"json_schema",json_schema:{name:"browser_action",strict:true,schema:{
-      type:"object",properties:{action:{type:"string",enum:input.planOnly?["plan","ask_user"]:sourceActionNames()},target:{type:"string"},text:{type:"string"},note:{type:"string"},confirm:{type:"boolean"}},
-      required:["action","target","text","note","confirm"],additionalProperties:false}}};
+    if (input.mode==="act") {
+      const format = schema => {
+        const properties = {action:{type:"string",enum:schema.properties.action.enum},target:{type:"string"},
+          text:{type:"string"},note:{type:"string"},confirm:{type:"boolean"}};
+        if (schema.properties.next) properties.next = {type:"array",maxItems:schema.properties.next.maxItems,items:format(schema.properties.next.items)};
+        return {type:"object",properties,required:schema.required,additionalProperties:false};
+      };
+      body.response_format = model.structured ? {type:"json_schema",json_schema:{name:"browser_action",
+        strict:true,schema:format(gemini.generationConfig.responseSchema)}} : {type:"json_object"};
+    }
     return body;
   }
-  function sourceActionNames() { return Array.from(BrowsermatePolicy.ACTIONS); }
   async function call(key, model, input, signal, onText, allowPaid) {
     const payload=buildRequest(model,input,allowPaid);
     const context={stage:"AI request",model:model.id,mode:input.mode,free:model.free,maxTokens:payload.max_tokens};
@@ -268,7 +274,7 @@ globalThis.BrowsermateRouter = (() => {
     if (input.mode==="act") {
       try {
         const action = JSON.parse(answer);
-        if (!action || typeof action.confirm !== "boolean" || !BrowsermatePolicy.ACTIONS.has(action.action) ||
+        if (!action || typeof action.confirm !== "boolean" || !(BrowsermatePolicy.ACTIONS.has(action.action) || (input.pendingAction && action.action === "verified")) ||
             !["target","text","note"].every(key => typeof action[key] === "string")) throw new Error();
         return {action,usage};
       } catch { throw new Error("The model returned an invalid action. No action was taken."); }
