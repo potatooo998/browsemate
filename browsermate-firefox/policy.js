@@ -13,12 +13,15 @@
   function newTabRequest(mode, task) {
     if (mode !== "act") return null;
     const command = task.trim().replace(/^(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, "");
+    const home = "https://www.google.com/";
+    if (/^(?:a )?new (?:browser )?tab(?: please)?[.!?]*$/i.test(command)) return {url:home,task:""};
     const first = /^(?:open|create|launch) (?:up )?(?:(?:a|another|one) (?:new )?|new )(?:browser )?tab\b[,.!?:;\s-]*(?:and )?(?:then )?(.*)$/is.exec(command);
     const inTab = /^(open|visit|load|go to|search|find|play|show) (.+?) in (?:a )?new (?:browser )?tab\b(.*)$/is.exec(command);
     const prefix = /^in (?:a )?new (?:browser )?tab[, ]+(.+)$/is.exec(command);
     if (!first && !inTab && !prefix) return null;
     const next = (first ? first[1] : prefix ? prefix[1] : inTab[1]+" "+inTab[2]+inTab[3]).trim();
     const rest = /\bwhats\s*app\b/i.test(next) ? next : next.replace(/(?:^|\s+)please[.!?]*$/i, "").replace(/[.!]$/, "");
+    if (!rest || /^[.!?]+$/.test(rest)) return {url:home,task:""};
     const address = /^(?:(?:open|visit|load|go to|navigate to|with|to) )?((?:https?:\/\/|www\.)\S+|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:\/\S*)?)$/i.exec(rest);
     const url = address ? (/^https?:/i.test(address[1]) ? address[1] : "https://"+address[1]) : "";
     return {url, task:url ? "" : rest};
@@ -163,7 +166,7 @@
   // Only an exact label from a user-supplied goal can skip action selection.
   // Confirmation, element revalidation and completion checks still run.
   function directControl(goal, page) {
-    if (!page.controls?.length || page.coding || page.url?.startsWith("https://web.whatsapp.com/")) return null;
+    if (!page.controls?.length || page.truncated || page.coding || page.url?.startsWith("https://web.whatsapp.com/")) return null;
     const open = /^(?:please )?open (?:the )?([^"“”\n]+?)(?: link)?[.!]?$/i.exec(goal);
     const click = clickLabel(goal) || open?.[1].trim().toLowerCase();
     const edit = typedField.exec(goal) || simpleField(goal);
@@ -175,7 +178,7 @@
     if (matches.length !== 1) return null;
     const [control] = matches;
     if (open && (!control.href || !["a","link"].includes(control.type))) return null;
-    const types = click ? ["button","a","link","tab","summary","menuitem"] : select ? ["select-one"] : ["text","textarea","search"];
+    const types = click ? ["button","a","link","tab","summary","menuitem","option","menuitemcheckbox","menuitemradio"] : select ? ["select-one"] : ["text","textarea","search"];
     if (!types.includes(control.type) || !click && control.readOnly || control.sensitive || control.download || control.href && pageIssue(control.href)) return null;
     let text = edit?.[1] ?? edit?.[2];
     if (select) {
@@ -198,7 +201,11 @@
   };
   // Resolve only a complete, unconditional command from the user's text.
   function routine(goal) {
-    const text = goal.trim().replace(polite,"");
+    const text = goal.trim().replace(polite,"")
+      .replace(/^(?:head (?:over )?to|bring me to|open up|go over to)\s+/i,"open ")
+      .replace(/^switch over to /i,"switch to ")
+      .replace(/^(?:look for|find) (.+) on (google|youtube|bing|duckduckgo)$/i,"search for $1 on $2")
+      .replace(/^(?:tap|press|click)(?: on)? (?:the )?(button|link) (?:called|labeled|labelled|named) (.+)$/i,"click $2 $1");
     const commandText = text.replace(/^(?:search(?: (?:google|bing|duckduckgo|youtube|the web))?(?: for)?|look up|google) (?:“[^“”\n]+”|"[^"\n]+")$/i,"search");
     if (/\b(?:unless|except|if|before|until|without|never|not|or|then|instead|afterwards|finally|don't)\b|[\r\n;]/i.test(commandText)) return;
     const url = directDestination(text.replace(/^(?:take me to|head to|load|browse to)\s+/i,"open "));
@@ -220,6 +227,10 @@
     const scroll = /^(?:scroll|move)(?: the page)?(?: all the way)?(?: up| down)? to (?:the )?(top|bottom)(?: of (?:this|the) page)?[.!?]?$|^scroll (?:the page )?(up|down)(?: (?:a|one) page)?[.!?]?$/i.exec(text);
     if (scroll) return {direction:(scroll[1] || scroll[2]).toLowerCase()};
     if (/\band\b|,/i.test(text)) return;
+    // "More" can also be a link or a load-more button. This shortcut
+    // requires a unique disclosure with a known expanded state.
+    if (/^(?:get|open|show|show me|expand|bring up) (?:the )?(?:more|extra|additional) options(?: menu)?[.!?]?$/i.test(text))
+      return {label:"More",optionsMenu:true,expanded:true,toggle:true};
     // Open/close only describes a disclosure when its expanded state is known.
     const disclosure = /^(open|show|expand|close|hide|collapse) (?:the )?(.+?) (menu|dropdown|drop-down|section|panel|list)[.!?]?$/i.exec(text);
     if (disclosure) return {label:disclosure[2],suffix:disclosure[3],expanded:true,toggle:/^(?:open|show|expand)$/i.test(disclosure[1])};
@@ -229,6 +240,9 @@
     if (toggle) return {label:toggle[2],toggle:/^(check|enable|expand|turn on)$/i.test(toggle[1])};
     const click = clickLabel(text) || /^(?:hit|push) (?:the )?(.+?)(?: button)?[.!?]?$/i.exec(text)?.[1];
     if (click) return {label:click,click:true};
+    const view = /^(?:take me to|go to|open|switch to) (?:the )?([\p{L}\p{N}][\p{L}\p{N} _-]{0,79}?)(?: (tab|menu item|link))?[.!?]?$/iu.exec(text);
+    if (view && !/\b(?:new tab|website|browser|search|page|file|window|tab \d+|(?:first|last|next|\d+\w*) result)\b/i.test(text))
+      return {label:view[1],suffix:view[2],view:true,click:true};
     const forward = /^(select|choose|pick|type|put|enter) (.+?) (?:in|into|from|for) (?:the )?(.+?)(?: field| dropdown| drop-down| box)?$/i.exec(text);
     const reverse = /^(set|fill(?: in)?|change) (?:the )?(.+?)(?: field| dropdown| drop-down| box)? (?:to|with) (.+)$/i.exec(text);
     if (!forward && !reverse) return;
@@ -246,6 +260,19 @@
     const parts = task.split(/,? (?:and then|then|and) |;\s+/i);
     if (parts.length >= 2 && parts.length <= 20 && parts.every(part => routine(part))) return parts;
   }
+  // Keep the user's last request verbatim. A request to inspect, explain
+  // or compare something still needs a real answer after navigation.
+  const constrained = /["“”'‘’\x60\n;]|\b(?:unless|except|if|before|after|until|without|never|not|or|instead|only|otherwise|depending|avoid|skip|don't|don’t|message|dictate|paste|write)\b/i;
+  function leadingCommands(task) {
+    if (constrained.test(task)) return;
+    const parts = task.trim().split(/,? (?:and then|then|and) /i);
+    if (parts.length < 2 || parts.length > 20 || parts.some(p => !p.trim() || p.length > 600)) return;
+    if (!/^(?:inspect|read|describe|summari[sz]e|explain|compare|tell me|list|report|find|look for|check whether)\b/i.test(parts.at(-1))) return;
+    if (parts.slice(0,-1).every((part,i) => {
+      const r = stepRequest(part,parts[i-1]);
+      return r && (r.destination || r.direction || r.expanded || r.item || r.view || r.click);
+    })) return parts;
+  }
   // Merge only adjacent, unambiguous commands from the user's own task.
   // A named search service in the second command always wins.
   const bareSearch = /^(?:search for|look up|search) (?!google for |youtube for |bing for |duckduckgo for |the web for )(.+)$/i;
@@ -253,7 +280,7 @@
     // Preserve punctuation, spaces and "then" inside a quoted query.
     const quoted = /^(.+?)(?:,? (?:and then|and|then) |[,;] )((?:search for|look up|search) (?:“[^“”]+”|"[^"]+"))$/i.exec(task.trim());
     const parts = quoted && routine(quoted[1])?.destination && routine(quoted[2])?.search ?
-      [quoted[1],quoted[2]] : explicitGoals(task) || routineGoals(task);
+      [quoted[1],quoted[2]] : explicitGoals(task) || routineGoals(task) || leadingCommands(task);
     if (!parts) return;
     const goals = [];
     for (const goal of parts) {
@@ -280,7 +307,7 @@
     // Don't send a site-specific query to the default web engine.
     if (previous && request?.search && bareSearch.test(goal) &&
         !/\b(?:on|using) (?:google|youtube|bing|duckduckgo)$/i.test(goal) &&
-        /^(?:open|go to|visit|load|navigate to|head to|take me to)\b/i.test(previous)) return;
+        /^(?:open|go to|go over to|visit|load|navigate to|head (?:over )?to|take me to|bring me to)\b/i.test(previous)) return;
     return request;
   }
   function atDestination(request,url) {
@@ -298,11 +325,12 @@
   }
   function labelMatches(request,label) {
     const name = cleanLabel(label);
+    if (request.optionsMenu) return /^(?:more|(?:more|extra|additional) options)(?: menu)?$/.test(name);
     return name === cleanLabel(request.label) ||
       !!request.suffix && name === cleanLabel(request.label + " " + request.suffix);
   }
   function routineControl(request,page) {
-    if (!request?.label || page.blank || page.coding || page.url?.startsWith("https://web.whatsapp.com/")) return;
+    if (!request?.label || page.truncated || page.blank || page.coding || page.url?.startsWith("https://web.whatsapp.com/")) return;
     const matches = page.controls.filter(c => labelMatches(request,c.label));
     if (!matches.length) return;
     const ask = text => ({action:"ask_user",text});
@@ -311,10 +339,21 @@
     if (c.sensitive || userData.test(c.label+" "+(c.context || "")) || c.download || c.readOnly || c.href && pageIssue(c.href)) return;
     let action = request.kind, text = request.value;
     if (request.toggle !== undefined || request.click) {
-      if (!["button","tab","summary","switch","checkbox","a","link","menuitem"].includes(c.type)) return;
+      if (!["button","tab","summary","switch","checkbox","a","link","menuitem","option","menuitemcheckbox","menuitemradio","combobox","treeitem"].includes(c.type)) return;
+      if (request.view) {
+        const link = ["a","link"].includes(c.type) && c.href;
+        const tab = c.type === "tab" && / selected=(?:true|false)$/.test(c.state || "");
+        const item = c.type === "menuitem" && (!c.state || / (?:expanded|selected)=(?:true|false)$/.test(c.state));
+        const panel = ["button","summary"].includes(c.type) && / expanded=(?:true|false)$/.test(c.state || "");
+        const kind = request.suffix?.toLowerCase();
+        if (!(kind === "tab" ? tab : kind === "link" ? link : kind === "menu item" ? item : link || tab || item || panel)) return;
+        if (!link && toggleValue(c) === true && !requiresConfirmation({action:"click",control:c},false))
+          return {action:"done",target:c.state,text:c.label+" is already open."};
+      }
       if (request.expanded && !/ expanded=(?:true|false)$/.test(c.state || "")) return;
       if (request.item && !(request.suffix.toLowerCase() === "tab" ? c.type === "tab" :
-          ["menuitem","button","a","link"].includes(c.type))) return;
+          ["menuitem","button","a","link","option","menuitemradio","menuitemcheckbox"].includes(c.type))) return;
+      if (request.item && / selected=true$/.test(c.state || "")) return {action:"done",target:c.state,text:c.label+" is already selected."};
       const value = toggleValue(c);
       if (request.toggle !== undefined) {
         if (value === undefined || c.href) return;
@@ -335,11 +374,61 @@
     const result = validateAction({action,target:c.id,text},page);
     if (!requiresConfirmation(result,false)) return result;
   }
+  // Voice and Think can skip planning only for a complete, literal route.
+  // Dictation, edits, conditions and consequential actions keep their original path.
+  function quickTask(task) {
+    if (youtubePlayRequest(task) || isDirectPlayRequest(task)) return true;
+    if (task.length > 1200 || SENSITIVE.test(task) ||
+        /\b(?:unless|if|except|without|before|after|until|never|not|or|instead|only|otherwise|actually|sorry|don['’]t|no wait|i mean)\b/i.test(task)) return false;
+    const parts = turboGoals(task) || [task];
+    return parts.every((goal,i) => {
+      const r = stepRequest(goal,parts[i-1]);
+      return r && !r.kind && (r.destination || r.direction || r.click || r.expanded);
+    });
+  }
+  function routineDecision(goal,page,recovery) {
+    if (page.coding) return false;
+    if (recovery) return true;
+    if (/\b(?:analy[sz]e|compare|explain|summari[sz]e|evaluate|research|solve|write|draft|debug|calculate|reason|recommend|decide|depending|unless|if|instead|otherwise)\b/i.test(goal)) return false;
+    return !!(playbackGoal(goal,page) || routine(goal) ||
+      /^(?:find|locate|show|open|go to|navigate to|search for|start playback|play|resume|scroll|check whether|choose|select)\b/i.test(goal.replace(polite,"")));
+  }
   function localCandidate(mode,task,options) {
-    if (mode !== "act" || !options.turbo || options.voice || options.deep || options.image) return false;
+    if (mode !== "act" || !options.turbo) return false;
+    if (quickTask(task)) return true;
+    if (options.voice || options.deep) return false;
     if (assignments(task)) return true;
     const parts = turboGoals(task) || [task];
     return parts.every((part,i) => stepRequest(part,parts[i-1]) || typedField.test(part) || draftRequest(part));
+  }
+  // A plan may normalize the user's navigation verbs. It cannot supply
+  // new destinations, field contents or permissions. Reserve the final
+  // goal for the usual decision with the original request and results.
+  function navigationPlan(task,steps) {
+    if (constrained.test(task) || SENSITIVE.test(task) || steps.length < 2) return;
+    const parts = task.trim().replace(polite,"").split(/,? (?:and then|then|and) |,\s+/i);
+    if (parts.length !== steps.length) return;
+    const route = [];
+    for (let i=0; i<steps.length-1; i++) {
+      const clause = /^(?:open|expand|reveal|show|bring up|get into|switch (?:over )?to|head (?:over )?to|go to|select|choose|click(?: on)?) (?:the )?(.+)$/i.exec(parts[i]);
+      const goal = /^(?:open|expand|select|choose|switch to) (?:the )?([\p{L}\p{N}][\p{L}\p{N} _-]{0,79}?) (menu|panel|section|tab)[.!]?$/iu.exec(steps[i]);
+      if (!clause || !goal || userData.test(goal[1]) || SENSITIVE.test(goal[1])) return;
+      const suffix = goal[2].toLowerCase();
+      const request = {label:goal[1],suffix,toggle:true,expanded:suffix!=="tab",item:suffix==="tab"};
+      if (!labelMatches(request,clause[1])) return;
+      route.push(request);
+    }
+    return route;
+  }
+  function plannedControl(request,page) {
+    if (!request || page.loading || page.imageBlocked || page.fictionalDraft || page.coding || page.video ||
+        /\b(?:captcha|log in|sign in|permission required|confirm order|warning|payment|error|failed)\b/i.test(page.text)) return;
+    const action = routineControl(request,page);
+    const c = action?.control;
+    if (c && !c.href && !c.context && !requiresConfirmation(action,false) &&
+        (request.item ? c.type === "tab" && / selected=false$/.test(c.state) :
+          ["button","summary"].includes(c.type) && / expanded=false$/.test(c.state)))
+      return {...action,plannedView:true};
   }
   // Only lists entirely made up of literal "value for label" pairs qualify.
   // Never split quoted text, instructions, conditions or implied personal data.
@@ -539,7 +628,7 @@
       if (requiresConfirmation(action,false) || !control.label || control.readOnly ||
           (action.action !== "click" && userData.test(control.label)) ||
           page.controls.filter(c => c.label === control.label).length !== 1) return;
-      if (action.action === "click" && !["button","a","link","tab","summary","menuitem"].includes(control.type)) return;
+      if (action.action === "click" && !["button","a","link","tab","summary","menuitem","option","menuitemcheckbox","menuitemradio"].includes(control.type)) return;
       if (action.action === "type" && (!action.text || !["text","textarea","search"].includes(control.type))) return;
       if (action.action === "select" && (control.type !== "select-one" || control.truncated ||
           !control.options?.some(o => !o.disabled && o.value === action.text))) return;
@@ -587,41 +676,62 @@
   // Keep the original observation for local checks. A model can only use
   // IDs it was shown, and can ask for the full observation once per step.
   function focusPage(page,goal,history,before) {
-    if (!page.controls || page.blank || page.coding || page.video || page.imageBlocked) return page;
+    if (!page.controls || page.blank || page.coding || page.imageBlocked) return page;
     const words = new Set([goal,...history.slice(-2).map(e=>e.target+" "+(e.result || ""))]
       .join(" ").toLowerCase().match(/[\p{L}\d]{3,}/gu));
     const score = value => (value.toLowerCase().match(/[\p{L}\d]{3,}/gu) || []).reduce((n,w)=>n+Number(words.has(w)),0);
     const safety = /\b(?:verification|account|permission|sign.?in|login|captcha|consent|code|password|payment|confirm|approve|error|failed|success|submitted|saved|sent|receipt|complete|warning|required|denied|invalid|processing|pending|busy)\b/i;
-    const keep = (c) => c.sensitive || c.download || c.editRejected || c.state || c.occupied || c.context ||
+    const player = /\b(?:play|replay|pause|resume|buffering|advertisement|skip ad|unavailable|autoplay|muted|blocked)\b/i;
+    const keep = (c) => page.video && player.test(c.label) || c.sensitive || c.download || c.editRejected || c.state || c.occupied || safety.test(c.context) ||
       c.type === "file" || safety.test(c.label) || requiresConfirmation({control:c},false);
-    const ranked = page.controls.map(c=>({c,n:score(c.label+" "+(c.href || ""))})).sort((a,b)=>b.n-a.n);
+    const ranked = page.controls.map(c=>({c,n:score([c.label,c.context,c.href].join(" "))})).sort((a,b)=>b.n-a.n);
     const chosen = new Set(ranked.slice(0,24).map(({c})=>cleanLabel(c.label)));
-    const controls = page.controls.filter(c=>keep(c) || chosen.has(cleanLabel(c.label)));
+    let limited = false;
+    const controls = page.controls.filter(c=>keep(c) || chosen.has(cleanLabel(c.label))).map(c=>{
+      if (!c.options || c.options.length <= 40) return c;
+      limited = true;
+      const options = c.options.filter((o,i)=>i<12 || c.selected?.includes(o.label) || score(o.label));
+      return {...c,options,moreOptions:true};
+    });
     const lines = [...new Set((page.text || "").split("\n"))];
     const old = before && new Set((before.text || "").split("\n"));
     let budget = 4500;
     const included = new Set();
     for (const line of lines) {
-      if (safety.test(line) || old && !old.has(line)) { included.add(line); budget -= line.length+1; }
+      if (safety.test(line) || page.video && player.test(line) || old && !old.has(line)) { included.add(line); budget -= line.length+1; }
     }
     for (const {line} of lines.map(line=>({line,n:score(line)})).sort((a,b)=>b.n-a.n)) {
       if (!included.has(line) && line.length <= budget) { included.add(line); budget -= line.length+1; }
     }
     const text = lines.filter(line=>included.has(line)).join("\n");
-    return controls.length === page.controls.length && text === (page.text || "") ? page :
+    return !limited && controls.length === page.controls.length && text === (page.text || "") ? page :
       {...page,text,controls,partial:true};
+  }
+  // An actual request for a choice, credentials or permission is terminal.
+  // A model may describe an omitted control as a question or even as "done".
+  function humanInput(text) {
+    return /\b(?:captcha|sign[ -]?in|log[ -]?in|password|passcode|authentication|verification code|otp|private|permission|payment|recipient|credit card|security code|one.time code|access denied|blocked by the browser)\b/i.test(text) ||
+      /^(?:which|what (?:value|name|text|address)|please (?:provide|enter|choose|confirm|specify)|i need your (?:input|permission))\b/i.test(text.trim());
+  }
+  function missingTarget(result) {
+    if (!["failed","ask_user","done"].includes(result?.action)) return false;
+    const text = String(result.text || "");
+    if (humanInput(text)) return false;
+    if (result.action === "done" && result.target && !/^(?:I |the )?(?:couldn|can|unable|failed|no )/i.test(text.trim())) return false;
+    return result.target === "missing" || result.target === "visual" ||
+      /\b(?:not (?:currently |yet )?(?:visible|found|shown|available|present|listed|on (?:the|this) page)|no (?:matching |visible |available )?(?:button|control|link|menu|option|target|match|results?|element|field)|missing|full (?:page|context|description)|more context|screenshot|visual (?:information|context|inspection)|out of view|offscreen)\b/i.test(text) ||
+      /\b(?:can(?:not|['’]t)|could(?: not|n['’]t)|unable to|don['’]t|didn['’]t|failed to)\s+(?:(?:currently|yet) )?(?:see|find|locate|identify|detect|read|access)\b/i.test(text) ||
+      /\b(?:please|can you|could you) (?:scroll|show me|point (?:me )?to)\b/i.test(text);
   }
   function needsFullPage(result,page) {
     if (!page.partial) return false;
-    if (["click","type","select"].includes(result?.action))
-      return !page.controls.some(c=>c.id===result.target);
-    if (result?.action === "wait") return true;
-    if (result?.action === "done" && !hasEvidence(page,result.target || result.text)) return true;
-    if (["failed","ask_user"].includes(result?.action)) {
-      if (/captcha|sign.?in|log.?in|password|authentication|verification|private|permission|payment|recipient|which|please (?:provide|enter|choose|confirm)/i.test(result.text)) return false;
-      return result.action === "failed" || /not (?:visible|found|shown)|can't (?:see|find)|missing|full (?:page|context)|more context/i.test(result.text);
+    if (["click","type","select"].includes(result?.action)) {
+      const item = page.controls.find(c=>c.id===result.target);
+      return !item || result.action === "select" && !!item.moreOptions && !item.options.some(o=>o.value===result.text);
     }
-    return false;
+    if (["wait","scroll"].includes(result?.action) || missingTarget(result)) return true;
+    if (result?.action === "done" && !hasEvidence(page,result.target || result.text)) return true;
+    return ["failed","ask_user"].includes(result?.action) && !humanInput(String(result.text || ""));
   }
   // Use current visible evidence, never hidden options or link destinations.
   function hasEvidence(page, quote, confirmEffect = false) {
@@ -631,13 +741,28 @@
     if (value === page.url) return true;
     if (value === "video=playing") return page.video === "playing";
     if (page.viewport && value === "scrollY=" + page.viewport.scrollY) return true;
+    const negative = /\b(?:failed|failure|unsuccessful|(?:not|never|wasn['’]t|isn['’]t|hasn['’]t)(?: yet| been| successfully){0,3} (?:sent|submitted|saved|completed?|accepted|confirmed|updated|selected|processed)|still (?:loading|processing)|try again)\b/i;
     function matches(text) {
       const line = normalize(text);
       if (value.length < 3 ? line !== value : !line.includes(value)) return false;
-      return !confirmEffect || !/\b(?:failed|unsuccessful|not (?:yet )?(?:sent|submitted|saved|completed?|accepted)|still (?:loading|processing)|try again)\b/i.test(line);
+      return !confirmEffect || !negative.test(line);
     }
-    return matches(page.title) || page.text?.split("\n").some(matches) || matches(page.coding?.visibleCode) ||
-      !!page.controls?.some(control => matches(control.label) || control.state === value);
+    if (matches(page.title) || matches(page.coding?.visibleCode) ||
+        page.controls?.some(control => matches(control.label) || control.state === value)) return true;
+    const lines = (page.text || "").split("\n").map(normalize);
+    for (let i=0; i<lines.length; i++) {
+      let joined = lines[i];
+      if (!joined) continue;
+      // Also handle neighboring block elements, e.g. "Order" / "saved".
+      // Reject a positive substring if the preceding fragment negates it.
+      const prefix = lines.slice(Math.max(0,i-3),i).join(" ").slice(-70);
+      for (let j=i; j<Math.min(i+4,lines.length) && lines[j]; j++) {
+        if (j>i) joined += " " + lines[j];
+        if (matches(joined) && (!confirmEffect || !negative.test(prefix+" "+joined))) return true;
+        if (joined.length >= value.length && !value.includes(" ")) break;
+      }
+    }
+    return false;
   }
   function pageIssue(value) {
     let url;
@@ -709,7 +834,8 @@
     const state = source => {
       const controls = source.controls?.filter(c => cleanLabel(c.label) === label);
       if (controls?.length !== 1) return;
-      if (source === page && request?.toggle !== undefined && toggleValue(controls[0]) !== request.toggle) return;
+      const expected = request?.view ? true : request?.toggle;
+      if (source === page && expected !== undefined && toggleValue(controls[0]) !== expected) return;
       return controls[0].state;
     };
     const old = state(effect.before), current = state(page);
@@ -730,42 +856,78 @@
       throw Object.assign(new Error("Do not toggle the player. Check playback or wait for the requested video."), {completion:true});
   }
   function youtubePlayRequest(task) {
-    const text = task.trim().replace(/[.!?]+$/, "");
-    const match = /^(?:(?:can|could|would) you\s+)?(?:please\s+)?play\s+(.+?)\s+(?:on|in|from)\s+(?:www\.)?youtube(?:\.com)?(?:\s+please)?$/i.exec(text);
-    if (!match) return null;
-    const subject = match[1].trim();
+    const text = task.trim().replace(polite,"").replace(/[.!?]+$/, "").replace(/\s+please$/i,"");
+    if (text.length > 500 || /[\n\r;]/.test(text)) return null;
+    const youtube = /^(?:open|go to|visit) you\s*tube(?:,? (?:and then|and|then) |, )/i;
+    const source = /\s+(?:on|in|from) (?:www\.)?you\s*tube(?:\.com)?$/i;
+    const instruction = text.replace(youtube,"");
+    const named = instruction !== text || source.test(instruction);
+    const command = instruction.replace(source,"");
+    const direct = named && /^play\s+(.+)$/i.exec(command);
+    // Parse the closing playback clause first. Keep the original spelling
+    // and spacing in search terms, including quoted names.
+    const search = /^(?:search(?: (?:on )?(you\s*tube))?(?: for)?|look (?:up|for)|find)\s+(.+?)(?:,? (?:and then|and|then) |, )(?:please )?play (?:me )?(.+?)$/i.exec(command);
+    if (!direct && !search) return null;
+    const choice = search?.[3].replace(/ now$/i,"");
+    if (search && !/^(?:it|any|one|1|(?:any(?: one)?|one) of (?:them|these|those|the songs|the videos)|any one|(?:a|any|one|the first) (?:one|song|track|video|result)|the first)$/i.test(choice)) return null;
+    const subject = (direct ? direct[1] : search[2].replace(source,"")).trim();
+    const literal = /^(?:"[^"]+"|“[^“”]+”|'[^']+')$/.test(subject);
+    if (!literal && (constrained.test(subject) || SENSITIVE.test(subject) ||
+        /[,":/“”]|\b(?:and|then|also|actually|sorry|my|here|this site|password|passcode|otp|google|bing|duckduckgo|spotify|using|via|on youtube|from youtube)\b/i.test(subject))) return null;
+    if (search && !literal && /\b(?:on|from|in) (?:[a-z0-9_-]+(?:\.\w+)+|spotify|soundcloud|apple music|amazon music|youtube music)\b/i.test(subject)) return null;
+    if (search && !named && !search[1] && !source.test(search[2]) &&
+        (!/\b(?:songs?|music|tracks?|videos?|hits?|albums?)\b/i.test(subject) || /\b(?:on|in|from)\b/i.test(subject))) return null;
     if (/^(this|the current|the open) video$/i.test(subject)) return {kind: "current"};
-    const query = subject.replace(/^(?:(?:me\s+)?(?:a|the)\s+)?video\s+(?:about|on|of|called|titled)\s+/i, "").replace(/^["']|["']$/g, "").trim();
+    const query = subject.replace(/^(?:(?:me\s+)?(?:a|the)\s+)?video\s+(?:about|on|of|called|titled)\s+/i, "").replace(/^["'“]|["'”]$/g, "").trim();
     if (!query || /^(?:me\s+)?(?:(?:a|any|the)\s+)?video$|^it$/i.test(query)) return {kind: "needs-title"};
     if (query.length > 250) return {kind: "needs-title"};
     const url = new URL("https://www.youtube.com/results");
     url.searchParams.set("search_query", query);
-    return {kind: "search", query, url: url.href};
+    return {kind: "search", query, url: url.href, first:!!choice && /^the first\b/i.test(choice)};
   }
   function youtubeWatchURL(value) {
     try {
       const url = new URL(value);
       const id = url.searchParams.get("v");
-      if (url.origin !== "https://www.youtube.com" || url.pathname !== "/watch" || !/^[\w-]{11}$/.test(id || "") || url.username || url.password) return null;
+      if (url.origin !== "https://www.youtube.com" || url.pathname !== "/watch" || url.searchParams.getAll("v").length !== 1 || !/^[\w-]{11}$/.test(id || "") || url.username || url.password) return null;
       return "https://www.youtube.com/watch?v=" + id;
     } catch { return null; }
   }
-  function chooseYoutubeResult(results, query) {
-    const words = text => String(text).normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}+#]+/gu) || [];
-    const desired = [...new Set(words(query).filter(w => !["the","a","an","about","on","in","for"].includes(w)))];
+  function youtubeRows(results) {
+    const unique = new Map();
+    for (const row of results) {
+      const url = youtubeWatchURL(row?.url);
+      const title = String(row?.title || "").trim().slice(0,200);
+      if (url && title && !row.sponsored && !unique.has(url)) unique.set(url,{url,title});
+    }
+    return [...unique.values()];
+  }
+  function chooseYoutubeResult(results, query, first = false) {
+    // Match common transliterations locally while sending the original query
+    // to YouTube. Generic media words alone cannot establish relevance.
+    const words = text => (String(text).normalize("NFKC").toLowerCase()
+      .replace(/\bi+l+a+i?y+a+\s*ra+j+a+h?\b/g,"ilayaraja")
+      .match(/[\p{L}\p{M}\p{N}+#]+/gu) || []);
+    const media = /^(?:songs?|music|tracks?|videos?|hits?|albums?|audio|jukebox|playlist|melodies|soundtrack|lyrics?)$/;
+    const desired = [...new Set(words(query).filter(w => !/^(?:the|a|an|about|on|in|for|by|of|some|any)$/.test(w)))];
+    const names = desired.filter(w=>!media.test(w));
+    const music = desired.some(w=>media.test(w) && !/^videos?$/.test(w));
     if (!desired.length) return null;
     let best = null;
-    for (const row of results) {
-      const url = youtubeWatchURL(row.url);
-      const title = String(row.title || "").trim().slice(0, 200);
-      if (!url || !title) continue;
-      const allowed = new Set(words(title));
-      const score = desired.filter(w => allowed.has(w)).length;
-      if (score >= Math.ceil(desired.length * .67) && (!best || score > best.score)) best = {url, title, score};
+    const rows = youtubeRows(results);
+    for (const row of first ? rows.slice(0,1) : rows) {
+      const tokens = words(row.title);
+      const allowed = new Set(tokens);
+      if (music && (!tokens.some(w=>media.test(w) && !/^videos?$/.test(w)) ||
+          tokens.some(w=>/^(?:interview|review|reaction|news|controversy|speech|documentary)$/.test(w) && !desired.includes(w)))) continue;
+      const required = names.length ? names : desired;
+      if (!required.every(w=>allowed.has(w))) continue;
+      const score = desired.filter(w=>allowed.has(w)).length;
+      if (!best || score > best.score) best = {...row,score};
     }
     return best;
   }
-  const api = {ACTIONS, turboGoals, stepRequest, labelMatches, localAssignments, inputIssue, focusPage, needsFullPage, batchAction, batchActions, routine, routineGoals, atDestination, routineControl, localCandidate, toggleValue, browserRequest, taskRequest, numberedGoals, explicitGoals, needsPlan, directDestination, directControl, directScroll, directResult, suggestedAction, draftFields, fieldGroup, groupRequest, missingValue, requiredAction, hasEvidence,
+  const api = {ACTIONS, leadingCommands, quickTask, routineDecision, youtubeRows, turboGoals, stepRequest, labelMatches, navigationPlan, plannedControl, localAssignments, inputIssue, focusPage, needsFullPage, missingTarget, batchAction, batchActions, routine, routineGoals, atDestination, routineControl, localCandidate, toggleValue, browserRequest, taskRequest, numberedGoals, explicitGoals, needsPlan, directDestination, directControl, directScroll, directResult, suggestedAction, draftFields, fieldGroup, groupRequest, missingValue, requiredAction, hasEvidence,
     blankStart, blankTab, newTabRequest, pageIssue, safeURL, validateAction, requiresConfirmation, isDirectPlayRequest, nativePlayButton, changedToggle,
     playbackGoal, checkPlayerClick, youtubePlayRequest, youtubeWatchURL, chooseYoutubeResult};
   root.BrowsermatePolicy = api;

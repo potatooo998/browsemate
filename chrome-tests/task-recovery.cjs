@@ -27,13 +27,14 @@ for (const name of ["firefox","chrome"]) {
     const snapshot=()=>({url:visible.url,id:String(++count),text:pageText(),
       controls:[{id:"1",type:"button",label:"More"},{id:"2",type:"button",label:"Details"},
         {id:"3",type:"button",label:"Submit"}],...options.snapshot?.(count,actions)});
-    const reads=[], captures=[];
+    const reads=[], captures=[], approvals=[], seeks=[], questions=[];
     let visible=tab;
     function read() {
       reads.push(visible.url);
       options.beforeRead?.(tab, reads.length);
     }
     function dispatch(action) {
+      if (action.plannedView) action.sourceId = String(count);
       actions.push(action);
       if (options.newURL) tab.url=options.newURL;
       if (options.stopAfter === actions.length) void send("stop");
@@ -43,20 +44,33 @@ for (const name of ["firefox","chrome"]) {
       }
     }
     const browser={
-      storage:{local:{get:async()=>({provider:"gemini",autoApprove:!options.decline,turbo:options.turbo}),
+      storage:{local:{get:async()=>({provider:"gemini",autoApprove:!options.decline && !options.approve,turbo:options.turbo}),
         set:async values=>options.saved?.(values)}},
       tabs:{onActivated:event,onRemoved:event,query:async()=>{
           visible=navigation?.shift() || {...tab};
           return [visible];
         },
-        captureVisibleTab:async()=>{ captures.push(visible.url); return "image"; },
-        update:async(id,{url})=>{
+        captureVisibleTab:async()=>{ captures.push(visible.url); return "data:image/jpeg;base64,dGVzdA=="; },
+        create:async opts=>{
+          assert.equal(opts.active,false);
+          assert.equal(opts.windowId,tab.windowId);
+          actions.push({action:"create",text:opts.url});
+          return {id:8,url:opts.url};
+        },
+        update:async(id,{url,active})=>{
+          if(active){
+            assert.equal(id,8);
+            tab.id=id;
+            tab.url=actions.at(-1).text;
+            return tab;
+          }
           actions.push({action:"navigate",text:url});
           tab.url=url;
           navigation=options.afterNavigation?.(tab) || Array.from({length:2},()=>({...tab,url:"about:blank",status:"loading"}));
         },
         executeScript:async(id,{file,code})=>{
           if(file){ read(); return []; }
+          if(code.includes(".seek?.")){ seeks.push(code);return [true]; }
           if(code.includes(".snapshot()"))return [snapshot()];
           if(code.includes(".youtubeResults()"))return [options.youtubeResults||[]];
           if(code.includes(".playVisibleVideo("))return [play()];
@@ -70,7 +84,26 @@ for (const name of ["firefox","chrome"]) {
         sendMessage:async({state})=>{
           if(state.running)active=true;
           if(options.stop && state.running && state.taskNotice) await send("stop");
-          if(options.decline && state.pending) await send("approve",{id:state.pending.id,approved:false});
+          if(state.pending) {
+            approvals.push({...state.pending,calls:calls.length,captures:captures.length});
+            if (state.pending.screenshot) {
+              options.onShare?.(tab);
+              await send("approve",{id:state.pending.id,approved:options.share===true});
+            } else if(options.decline || options.approve) await send("approve",{id:state.pending.id,approved:!!options.approve});
+          }
+          if(active && !state.running && state.taskHelp?.replyId && options.replies?.[questions.length]){
+            const id=state.taskHelp.replyId;
+            const request={id,text:options.replies[questions.length],tabId:tab.id,windowId:tab.windowId};
+            questions.push({id,reason:state.taskHelp.reason});
+            const wrong=await send("replyTask",{...request,tabId:100});
+            const empty=await send("replyTask",{...request,text:" "});
+            const secret=await send("replyTask",{...request,text:"password: do not send"});
+            assert.ok(wrong.error && empty.error && secret.error);
+            const ok=await send("replyTask",request);
+            assert.equal(ok.ok,true);
+            assert.ok((await send("replyTask",request)).error);
+            return;
+          }
           if(active && !state.running)complete(state);
         }}
     };
@@ -79,9 +112,9 @@ for (const name of ["firefox","chrome"]) {
       return {
         onDisconnect:event,onMessage:{addListener(fn){receive=fn}},disconnect(){},
         postMessage(message) {
-          if(message.op==="status")return receive({connected:true,models:[{id:"gpt-6.3-astra",fast:true,low:true,nextAction:true}]});
+          if(message.op==="status")return receive({connected:true,models:[{id:"gpt-6.3-astra",fast:true,low:true,high:true,routineEffort:"minimal",nextAction:true}]});
           const data=JSON.parse(message.text);
-          calls.push({...data,actions:message.actions,fast:message.fast,low:message.low,model:message.model,nextAction:message.nextAction});
+          calls.push({...data,image:message.image,actions:message.actions,fast:message.fast,high:message.high,low:message.low,effort:message.routineEffort,model:message.model,nextAction:message.nextAction});
           receive({text:JSON.stringify(decide(data,calls.length,tab))});
         }
       };
@@ -93,6 +126,7 @@ for (const name of ["firefox","chrome"]) {
       },clearTimeout,
       fallbackKeys:{},syncSession(){},compactScreenshot:async image=>image,loadPageTools:async()=>read(),readPage:async()=>snapshot(),
       callPage:async(id,method)=>{
+        if (method==="seek") { seeks.push(method);return true; }
         if (method==="youtubeResults") return options.youtubeResults||[];
         if (method==="playVisibleVideo") return play();
         assert.equal(method,"isCurrent");return options.current?.() ?? true;
@@ -101,8 +135,10 @@ for (const name of ["firefox","chrome"]) {
     for(const file of ["policy","provider","background"])vm.runInContext(source(file),ctx);
     if(name==="firefox")vm.runInContext(source("chatgpt"),ctx);
     ctx.BrowsermateAI.call=async(key,model,input)=>{
+      input.onEffort?.(ctx.BrowsermateAI.body(input,model).generationConfig.thinkingConfig.thinkingLevel);
       calls.push(input);
-      return {action:decide(input,calls.length,tab)};
+      const response=decide(input,calls.length,tab);
+      return input.mode==="answer" ? {text:response} : {action:response};
     };
     listener ||= ctx.handleMessage;
     const send=(type,data)=>listener({type,...data},{id:"fixture",url:browser.runtime.getURL("sidebar.html")});
@@ -112,9 +148,9 @@ for (const name of ["firefox","chrome"]) {
     }
     else if (!options.offline) await send("settings",{key:"test-key"});
     if (options.setTurbo !== undefined) assert.ok((await send("setTurbo",{enabled:options.setTurbo})).ok);
-    const result=await send("start",{mode:"act",image:!!options.image,task:options.task||"Find details",deep:!!options.deep,voice:options.voice ?? true,reviewAll:!!options.reviewAll});
+    const result=await send("start",{mode:options.mode || "act",image:!!options.image,task:options.task||"Find details",deep:!!options.deep,voice:options.voice ?? true,reviewAll:!!options.reviewAll});
     assert.ok(result.ok,result.error);
-    return {state:await idle,calls,actions,reads,captures,plays};
+    return {state:await idle,calls,actions,reads,captures,plays,approvals,seeks,questions,send};
   }
   const done=input=>({action:"done",text:"Verified",target:(input.snapshot || input.page).text});
   const click=target=>({action:"click",target,text:"",confirm:false,note:"Open details"});
@@ -191,11 +227,11 @@ for (const name of ["firefox","chrome"]) {
       assert.ok(result.actions.every(a=>a.turbo && a.group===result.actions[0].group));
     }
   });
+  const menuPage=(n,a)=>({controlSet:"menu",controls:[
+    {id:"1",type:"button",label:"More",state:"More expanded="+!!a.length},
+    ...(a.length?[{id:"2",type:"menuitem",label:"Details",state:"Details selected="+(a.length===2)}]:[])
+  ]});
   test(name+" named menus use explicit state and verify each control before advancing",async()=>{
-    const menuPage=(n,a)=>({controlSet:"menu",controls:[
-      {id:"1",type:"button",label:"More",state:"More expanded="+!!a.length},
-      ...(a.length?[{id:"2",type:"menuitem",label:"Details",state:"Details selected="+(a.length===2)}]:[])
-    ]});
     for(const prompt of ["Open the More menu then click Details","Show More menu then choose the Details option"]) {
       const r=await task(done,{task:prompt,voice:false,offline:true,snapshot:menuPage});
       assert.equal(r.calls.length,0);
@@ -405,6 +441,151 @@ for (const name of ["firefox","chrome"]) {
       assert.equal(result.calls[1].snapshot.text,text);
     }
   });
+  const missing={action:"ask_user",text:"I couldn’t locate the requested button. Can you show me where it is?"};
+  test(name+" expands an omitted control before asking for help, including indirect wording",async()=>{
+    const controls=Array.from({length:140},(_,i)=>({id:String(i+1),type:"button",label:"Choice "+i}));
+    const result=await task((input,n)=>n===1?missing:n===2?click("137"):{action:"done",target:"Order ready",text:"Ready"},
+      {task:"Find the correct item",voice:false,image:true,snapshot:(n,a)=>({controls,controlSet:"same",text:a.length?"Order\nready":"Menu"})});
+    assert.deepEqual(result.actions.map(a=>a.target),["137"]);
+    assert.equal(result.state.answer,"Ready");
+    assert.ok(result.calls[0].snapshot.partial);
+    assert.equal(result.calls[1].snapshot.controls.length,140);
+    assert.equal(result.captures.length+result.approvals.length,0);
+    assert.ok(result.calls.every(c=>!c.image));
+  });
+  test(name+" a fourth text retry can recover a missing target without sharing",async()=>{
+    const result=await task((input,n)=>n<5?missing:n===5?click("2"):done(input),{
+      image:true,snapshot:()=>({controlSet:"view",viewport:{scrollY:0}})});
+    assert.equal(result.state.answer,"Verified");
+    assert.equal(result.seeks.length,4);
+    assert.ok(result.calls.slice(1,5).every(c=>c.retry && !c.compact && !c.image));
+    assert.equal(result.captures.length+result.approvals.length,0);
+    assert.deepEqual(result.actions.map(a=>a.target),["2"]);
+  });
+  test(name+" four actual missing-target retries precede separate consent and a single image, even on provider failure",async()=>{
+    const result=await task((input,n)=>{
+      if(n===1)throw Error("Temporary network error");
+      if(n<=6)return {action:"failed",target:"visual",text:"The diagram has no text."};
+      if(n===7)throw Error("Provider timeout");
+      return n===8?click("2"):done(input);
+    },{image:true,share:true,voice:false});
+    assert.equal(result.state.answer,"Verified");
+    assert.equal(result.approvals.length,1);
+    assert.ok(result.approvals[0].screenshot);
+    assert.equal(result.approvals[0].calls,6);
+    assert.equal(result.approvals[0].captures,0);
+    assert.equal(result.captures.length,1);
+    assert.deepEqual(result.calls.map(c=>!!c.image),[false,false,false,false,false,false,true,false,false]);
+    assert.doesNotMatch(JSON.stringify(result.state),/data:image|dGVzdA==/);
+    assert.deepEqual(result.actions.map(a=>a.target),["2"]);
+  });
+  test(name+" declining an image preserves verified goals and offers only the unfinished work",async()=>{
+    const result=await task((input,n)=>n===1?click("1"):n===2?done(input):missing,
+      {task:"1. Click More\n2. Find the chart",image:true});
+    assert.deepEqual(result.actions.map(a=>a.target),["1"]);
+    assert.equal(result.captures.length,0);
+    assert.equal(result.approvals.length,1);
+    assert.equal(result.calls.length,7);
+    assert.equal(result.state.taskHelp.remaining,"Find the chart");
+    assert.match(result.state.answer,/Completed 1 of 2.*declined.*Find the chart/);
+    assert.ok(result.calls.slice(2).every(c=>c.completedSteps.length===1 && c.currentStep.number===2 && !c.image));
+  });
+  test(name+" blocks sharing on a changed view, sensitive page or pending submission",async()=>{
+    for(const snapshot of [()=>({imageBlocked:true}),n=>({imageBlocked:n>=6}),n=>({text:n>=6?"Changed":"Menu"})]) {
+      const result=await task(()=>missing,{snapshot,share:true});
+      assert.equal(result.captures.length,0);
+      assert.ok(result.approvals.length<=1 && result.calls.every(c=>!c.image));
+      assert.doesNotMatch(result.state.status,/Finished/);
+    }
+    const after=await task(()=>missing,{snapshot:n=>({imageBlocked:n>=7}),share:true});
+    assert.equal(after.captures.length,1);
+    assert.ok(after.calls.every(c=>!c.image));
+    const pending=await task((input,n)=>n===1?click("3"):{action:"failed",target:"missing",text:"No receipt found"},
+      {share:true,afterDispatch:()=>[]});
+    assert.equal(pending.actions.length,1);
+    assert.equal(pending.approvals.length+pending.captures.length,0);
+    assert.ok(pending.calls.slice(1).every(c=>c.verifyOnly && c.pendingAction && !c.image));
+  });
+  test(name+" no second screenshot after sharing, including on another step",async()=>{
+    const result=await task((input,n)=>n===6?click("1"):n===7?done(input):missing,
+      {task:"1. Click More\n2. Find the chart",share:true});
+    assert.deepEqual(result.actions.map(a=>a.target),["1"]);
+    assert.equal(result.captures.length,1);
+    assert.equal(result.approvals.length,1);
+    assert.equal(result.calls.filter(c=>c.image).length,1);
+    assert.equal(result.calls[6].image,null);
+    assert.doesNotMatch(result.state.status,/Finished/);
+  });
+  test(name+" refuses wrong destinations, unchanged selected state and split negative confirmations",async()=>{
+    const p=require(path.join(root,"policy.js"));
+    assert.equal(p.hasEvidence({text:"Order\nwas\nsubmitted"},"Order was submitted",true),true);
+    for(const text of ["Order\nnot\nsubmitted","Order has not\nbeen submitted","Order\nnot yet submitted"]) {
+      assert.equal(p.hasEvidence({text},"submitted",true),false);
+    }
+    const choice={id:"2",label:"Details",type:"tab",state:"Details selected=false"};
+    const result=await task((input,n)=>n===1?click("2"):done(input),
+      {turbo:false,task:"Select Details tab",snapshot:()=>({controls:[choice]})});
+    assert.equal(result.actions.length,1);
+    assert.doesNotMatch(result.state.status,/Finished/);
+    const destination=await task((input,n)=>n===1?{action:"navigate",text:"https://example.org/"}:done(input),
+      {turbo:false,task:"Open https://example.test/books"});
+    assert.doesNotMatch(destination.state.status,/Finished/);
+  });
+  test(name+" Gemini and OpenRouter payloads contain only text through planning, retry and verification",async()=>{
+    const ctx=vm.createContext({});
+    for(const file of ["provider","openrouter"])vm.runInContext(source(file),ctx);
+    const result=await task((input,n)=>n===1?click("3"):n===2?{action:"failed",text:"Processing"}:done(input),
+      {image:true,afterDispatch:()=>[]});
+    assert.equal(result.captures.length,0);
+    assert.equal(result.state.answer,"Verified");
+    for(const input of [...result.calls,{...result.calls[0],planOnly:true}]) {
+      const gemini=ctx.BrowsermateAI.body(input);
+      const router=ctx.BrowsermateRouter.buildRequest({free:true,structured:true,image:false},input);
+      assert.equal(gemini.contents[0].parts.length,1);
+      assert.equal(router.messages[1].content.length,1);
+      assert.doesNotMatch(JSON.stringify([router,gemini]),/data:image|image_url|inlineData/);
+    }
+  });
+  if(name==="firefox") test("Firefox ChatGPT text model accepts a stale screenshot checkbox and never receives image bytes",async()=>{
+    const result=await task((data,n)=>n===1?click("1"):n===2?done(data):missing,
+      {chatgpt:true,task:"1. Click More\n2. Inspect the chart",image:true,share:true});
+    assert.equal(result.captures.length+result.approvals.length,0);
+    assert.ok(result.calls.every(c=>!c.image));
+    assert.match(result.state.answer,/only accepts text/);
+  });
+  test(name+" a later goal cannot replay a completed click after a control ID changes",async()=>{
+    const result=await task((input,n)=>n===1?click("1"):n===3?click("9"):n===4?click("2"):done(input),{
+      turbo:false,task:"1. Click More\n2. Click Details",
+      snapshot:(n,a)=>({text:["Start","More opened","Details opened"][a.length],controls:[
+        {id:a.length?"9":"1",type:"button",label:"More"},{id:"2",type:"button",label:"Details"}]})
+    });
+    assert.deepEqual(result.actions.map(a=>a.target),["1","2"]);
+    assert.match(result.calls[3].retry,/completed results/);
+    assert.equal(result.state.answer,"Verified");
+  });
+  test(name+" long option lists expand before acting on a value outside the excerpt",()=>{
+    const policy=require(path.join(root,"policy.js"));
+    const options=Array.from({length:125},(_,i)=>({label:"Choice "+i,value:"v"+i}));
+    const page={text:"Form",controls:[{id:"1",type:"select-one",label:"Color",options,selected:["Choice 100"]}]};
+    const excerpt=policy.focusPage(page,"Update settings",[]);
+    assert.ok(excerpt.partial && excerpt.controls[0].options.length<40);
+    assert.ok(excerpt.controls[0].options.some(o=>o.label==="Choice 100"));
+    assert.ok(policy.needsFullPage({action:"select",target:"1",text:"v91"},excerpt));
+    assert.equal(page.controls[0].options.length,125);
+  });
+  test(name+" stale image flags keep Turbo local and secret fields never request screenshots",async()=>{
+    const local=await task(done,{voice:false,task:"Open More menu then click Details",image:true,
+      snapshot:(n,a)=>({controlSet:"v",controls:[{id:"1",type:"button",label:"More",state:"More expanded="+!!a.length},
+        {id:"2",type:"tab",label:"Details",state:"Details selected="+(a.length===2)}]})});
+    assert.equal(local.calls.length+local.captures.length,0);
+    assert.equal(local.actions.length,2);
+    assert.match(local.state.status,/Finished/);
+    for (const text of ["I can’t find the verification code.","Sign in required.","CAPTCHA is missing."]) {
+      const stopped=await task(()=>({action:"failed",text,target:"missing"}),{image:true,share:true});
+      assert.equal(stopped.calls.length,1);
+      assert.equal(stopped.captures.length+stopped.approvals.length,0);
+    }
+  });
   test(name+" fills empty creative fields only when no value was specified, discloses drafts and never submits",async()=>{
     const result=await task(done,{task:"Fill this form",voice:false,snapshot:formPage});
     assert.equal(result.calls.length,0);
@@ -547,6 +728,124 @@ for (const name of ["firefox","chrome"]) {
     assert.equal(wrong.calls.length,1);
   });
   const stable=()=>({controlSet:"local only"});
+  const views=(n,a)=>({controlSet:a.length?"expanded":"closed",
+    text:a.length===2?"Last update: Thursday":a.length?"Tools open":"Home",
+    controls:[{id:"1",type:"button",label:"More",state:"More expanded="+!!a.length,
+      ...(a.length===1 ? {clickFrom:a[0].sourceId} : {})},
+      ...(a.length?[{id:"2",type:"tab",label:"Details",state:"Details selected="+(a.length===2),
+        ...(a.length===2 ? {clickFrom:a[1].sourceId} : {})}]:[])]});
+  test(name+" Turbo navigates named views and records dispatch gaps without inference",async()=>{
+    for(const prompt of ["Show the More menu then take me to Details","Get more options then go to Details"]){
+      const r=await task(done,{voice:false,offline:true,task:prompt,snapshot:views});
+      assert.deepEqual(r.actions.map(a=>a.target),["1","2"]);
+      assert.equal(r.calls.length,0);
+      assert.match(r.state.status,/Finished/);
+      assert.match(r.state.log.join("\n"),/First action \d+ ms · Between actions \d+ ms/);
+    }
+    const decline=await task(done,{task:"Get more options then go to Details",voice:false,
+      snapshot:views,reviewAll:true,decline:true});
+    assert.equal(decline.actions.length,0);
+    assert.match(decline.state.taskNotice,/declined/);
+  });
+  test(name+" Turbo acts before interpretation and preserves the actual question",async()=>{
+    const prompt="Get more options then inspect their details";
+    const r=await task((input,n)=>n===1?click("2"):done(input),{task:prompt,voice:false,snapshot:views});
+    assert.deepEqual(r.actions.map(a=>a.target),["1","2"]);
+    assert.equal(r.calls.length,2);
+    assert.equal(r.calls[0].task,prompt);
+    assert.equal(r.calls[0].currentStep.goal,"inspect their details");
+    assert.equal(r.calls[0].completedSteps.length,1);
+    assert.equal(r.calls[0].snapshot.text,"Tools open");
+    assert.ok(!JSON.stringify(r.calls).includes("clickFrom"));
+    assert.equal(r.state.answer,"Verified");
+    const opened=await task(done,{task:"Go to example.org then tell me about the page",voice:false});
+    assert.equal(opened.calls.length,1);
+    assert.equal(opened.calls[0].snapshot.url,"https://example.org/");
+    assert.equal(opened.actions.length,1);
+    const p=require(path.join(root,"policy.js"));
+    for(const t of ["Get more options then inspect their details if possible",
+      "Get more options then tell me what not to choose",'Get more options then read "then click"',
+      "Open example.org then search for cats then tell me about them"]) {
+      assert.ok(!p.turboGoals(t));
+    }
+    const think=await task(done,{task:prompt,voice:false,deep:true,snapshot:views});
+    assert.equal(think.actions[0].target,"1");
+    assert.equal(think.calls[0].currentStep.goal,"inspect their details");
+    assert.equal(think.calls[0].deep,true);
+    for(const params of [{voice:true},{turbo:false}]) {
+      const result=await task(()=>({action:"ask_user",text:"Which options?"}),
+        {task:prompt,voice:false,snapshot:views,...params});
+      assert.equal(result.actions.length,0);
+      assert.ok(result.calls[0].planOnly);
+    }
+  });
+  const routeTask="Bring up More, switch over to Details, then tell me the last update";
+  const routePlan={action:"plan",text:"Open More menu\nSelect Details tab\nReport the last update",next:[click("1")]};
+  test(name+" one plan drives fresh menu and tab actions before the final answer",async()=>{
+    const result=await task((input,n)=>n===1?routePlan:done(input),{task:routeTask,voice:false,
+      snapshot:views,chatgpt:name==="firefox"});
+    assert.deepEqual(result.actions.map(a=>a.target),["1","2"]);
+    assert.ok(result.actions.every(a=>a.plannedView));
+    assert.equal(result.calls.length,2);
+    assert.equal(result.calls[1].completedSteps.length,2);
+    assert.equal(result.calls[1].currentStep.number,3);
+    assert.equal(result.state.answer,"Verified");
+    assert.ok(!JSON.stringify(result.calls).includes("clickFrom"));
+  });
+  test(name+" Turbo rejects ambiguous views and requires a real disclosure for more options",async()=>{
+    const p=require(path.join(root,"policy.js"));
+    for(const changes of [{state:"More pressed=false"},{type:"submit"},{context:"Confirm order"},{download:true},{sensitive:true}]){
+      const page=views(0,[]);
+      Object.assign(page.controls[0],changes);
+      assert.ok(!p.routineControl(p.routine("Get more options"),page));
+    }
+    const page=views(0,[]);
+    page.controls.push({...page.controls[0],id:"2",label:"More options"});
+    assert.equal(p.routineControl(p.routine("Get more options"),page).action,"ask_user");
+    assert.ok(!p.routineControl(p.routine("Take me to Details"),{controls:[{label:"Details",type:"button"}]}));
+    const already=await task(done,{voice:false,task:"Take me to Details",snapshot:()=>({
+      controls:[{id:"1",label:"Details",type:"tab",state:"Details selected=true"}]
+    })});
+    assert.equal(already.actions.length+already.calls.length,0);
+    assert.match(already.state.status,/Finished/);
+  });
+  test(name+" canceling a route or changing the suggested first target prevents queued clicks",async()=>{
+    const stopped=await task(()=>routePlan,{task:routeTask,voice:false,snapshot:views,stopAfter:1});
+    assert.equal(stopped.actions.length,1);
+    assert.match(stopped.state.status,/Stopped/);
+    const mismatch=await task((input,n)=>n===1?{...routePlan,next:[click("9")]}:{action:"ask_user",text:"Which menu?"},{
+      task:routeTask,voice:false,snapshot:()=>{
+        const page=views(0,[]);
+        page.controls.push({id:"9",label:"Region",type:"button",state:"Region expanded=false"});
+        return page;
+      }});
+    assert.equal(mismatch.actions.length,0);
+    assert.equal(mismatch.calls.length,2);
+  });
+  test(name+" no queued navigation after lost proof, page replacement or a new warning",async()=>{
+    for(const issue of ["lost","replaced","warning","ambiguous","sensitive","unknown"]){
+      const snapshot=(n,a)=>{
+        const page=views(n,a);
+        if (a.length===1) {
+          if(issue==="lost") delete page.controls[0].clickFrom;
+          if(issue==="replaced" && n>=5) page.controlSet="replacement";
+          if(issue==="warning") page.text="Warning: confirm order";
+          if(issue==="ambiguous") page.controls.push({...page.controls[1],id:"3"});
+          if(issue==="sensitive") page.controls[1].context="Confirm order";
+          if(issue==="unknown") delete page.controls[1].state;
+        }
+        return page;
+      };
+      const r=await task((input,n)=>n===1?routePlan:{action:"ask_user",text:"Which item?"},
+        {task:routeTask,voice:false,snapshot});
+      assert.deepEqual(r.actions.map(a=>a.target),["1"],issue);
+      assert.equal(r.state.status,"Waiting for your input");
+      if(issue==="lost") assert.ok(r.calls[1].pendingAction);
+    }
+    const p=require(path.join(root,"policy.js"));
+    for(const t of [routeTask.replace("Details","Something else"),routeTask+" if ready",routeTask+" and delete it"])
+      assert.equal(p.navigationPlan(t,routePlan.text.split("\n")),undefined);
+  });
   test(name+" uses HTTPS for explicit domains, leaving files, ambiguous addresses and protected pages alone",async()=>{
     const result=await task(done,{task:"Open example.org",voice:false});
     assert.equal(result.calls.length,0);
@@ -602,7 +901,7 @@ for (const name of ["firefox","chrome"]) {
       {snapshot:n=>({controlSet:"a",title:n===1?"a":"b"})},
       {next:[click("3")]},{next:[{...click("1"),confirm:true}]},{next:[click("1"),click("2")]},
       {next:[{...click("1"),action:"navigate",text:"https://example.test/"}]},
-      {next:[{action:"click",target:"1"}]},{image:true},{deep:true}
+      {next:[{action:"click",target:"1"}]},{deep:true}
     ];
     for(const {snapshot,next,...flags} of cases) {
       const result=await task((input,n)=>n===1?{...plan,next:next||plan.next}:{action:"ask_user",text:"Which item?"},
@@ -630,6 +929,197 @@ for (const name of ["firefox","chrome"]) {
       assert.ok(result.calls.every(c=>c.low && c.fast===fast && c.model==="gpt-6.3-astra"));
     }
   });
+  test(name+" Ask follow-ups retain the question and never resend the original image",async()=>{
+    const prompt="Explain this page";
+    const r=await task((input,n)=>n===1?"Which section?":"Here is the summary.",
+      {mode:"answer",task:prompt,voice:false,image:true,replies:["Overview"]});
+    assert.equal(r.questions.length,1);
+    assert.equal(r.state.chats.length,1);
+    assert.equal(r.state.chats[0].question,prompt);
+    assert.equal(r.state.answer,"Here is the summary.");
+    assert.equal(r.actions.length,0);
+    assert.equal(r.captures.length,1);
+    assert.equal(r.calls.length,2);
+    assert.ok(r.calls[0].image && !r.calls[1].image);
+    assert.equal(r.calls[1].replies[0].answer,"Overview");
+    assert.equal(r.calls[1].mode,"answer");
+  });
+  test(name+" a reply can choose the second matching link locally after a fresh check",async()=>{
+    const links=["first","second"].map((part,i)=>({id:String(i+1),type:"link",label:"Details",href:"https://example.test/"+part}));
+    for (const changed of [false,true]) {
+      const r=await task(()=>assert.fail("unexpected model request"),{task:"Click Details",offline:true,
+        replies:["the second one"],newURL:links[1].href,
+        snapshot:n=>({controls:changed && n>1?[...links].reverse():links})});
+      assert.equal(r.questions.length,1);
+      assert.deepEqual(r.actions.map(a=>a.target),changed?[]:["2"]);
+      if (!changed) assert.match(r.state.status,/Finished/);
+    }
+  });
+  test(name+" replies resume the exact unfinished goal without replaying earlier actions",async()=>{
+    const prompt="Open the More menu then tell me which options are visible";
+    const r=await task((input,n)=>n===1?{action:"ask_user",text:"Which category?"}:n===2?
+      {action:"ask_user",text:"Which format?"}:{action:"done",text:"Details",target:"Details"},
+      {task:prompt,voice:false,replies:["Tools","Short"],snapshot:(n,a)=>({...menuPage(n,a),text:a.length?"Details":"Options"})});
+    assert.equal(r.questions.length,2);
+    assert.notEqual(r.questions[0].id,r.questions[1].id);
+    assert.equal(r.actions.length,1);
+    assert.equal(r.state.question,prompt);
+    assert.equal(r.state.answer,"Details");
+    assert.equal(r.calls.length,3);
+    assert.ok(r.calls.every(c=>c.completedSteps.length===1 && c.currentStep.number===2 && c.task===prompt));
+    assert.equal(JSON.stringify(r.calls[2].replies.map(r=>r.answer)),JSON.stringify(["Tools","Short"]));
+    const page=JSON.parse(vmBody(r.calls[2]).contents[0].parts[0].text);
+    assert.equal(page.userInstruction,prompt);
+    assert.equal(page.userReplies[0].answer,"Tools");
+    assert.equal(page.userReplies[1].question,"Which format?");
+    function vmBody(input){
+      const ctx=vm.createContext({});
+      vm.runInContext(source("provider"),ctx);
+      return ctx.BrowsermateAI.body(input);
+    }
+  });
+  test(name+" replies are single use, never authorize a submit or bypass dismissal",async()=>{
+    const r=await task((input,n)=>n===1?{action:"ask_user",text:"Which form?"}:click("3"),
+      {task:"Submit the form",replies:["The first one"],decline:true});
+    assert.equal(r.actions.length,0);
+    assert.equal(r.approvals.length,1);
+    assert.match(r.state.taskNotice,/declined/i);
+    const q=await task(()=>({action:"ask_user",text:"Which item?"}));
+    const id=q.state.taskHelp.replyId;
+    assert.ok(id);
+    await q.send("dismissTaskHelp",{turnId:q.state.turnId});
+    assert.ok((await q.send("replyTask",{id,tabId:1,windowId:2,text:"This one"})).error);
+    assert.equal(q.calls.length,1);
+    const blocked=await task(()=>({action:"ask_user",text:"What is your verification code?"}));
+    assert.equal(blocked.state.taskHelp.replyId,undefined);
+  });
+  test(name+" asks for a YouTube title and accepts just the title in the same tab",async()=>{
+    const r=await task(done,{task:"Open a new tab and play a video on YouTube",replies:["Raja songs"],offline:true,
+      youtubeResults:[{title:"Raja songs",url:"https://www.youtube.com/watch?v=abcdefghijk"}],
+      play:()=>"playing",snapshot:()=>({video:"paused"})});
+    assert.equal(r.questions.length,1);
+    assert.equal(r.actions.filter(a=>a.action==="create").length,1);
+    assert.equal(r.calls.length,0);
+    assert.equal(r.state.answer,"Playing: Raja songs");
+  });
+  test(name+" clarification accepts the exact value only and checks a fresh control",async()=>{
+    const r=await task((input,n)=>n===1?{action:"type",target:"1",text:"invented"}:done(input),
+      {task:"Update the city",replies:["Kyoto"],snapshot:(n,a)=>({controls:[{...field,...(a.length?{editFrom:"2",editMatches:true}:{empty:true})}],
+        text:a.length?"City updated":"Which city?"})});
+    assert.equal(r.questions.length,1);
+    assert.deepEqual(r.actions.map(a=>a.text),["Kyoto"]);
+    assert.match(r.state.status,/Finished/);
+  });
+  test(name+" verifies an exact button by a stable label change on the original node",async()=>{
+    const r=await task(done,{task:"Press the Details button",voice:true,deep:true,offline:true,
+      snapshot:(n,a)=>({controlSet:"button",controls:[{id:"2",type:"button",label:a.length?"Opened":"Details",
+        ...(a.length?{clickFrom:"1"}:{})}]})});
+    assert.equal(r.actions.length,1);
+    assert.equal(r.calls.length,0);
+    assert.equal(r.state.answer,"Clicked Details.");
+    const replaced=await task(done,{task:"Click Details",offline:true,snapshot:(n,a)=>({
+      controls:[{id:"2",type:"button",label:a.length?"Opened":"Details"}]})});
+    assert.doesNotMatch(replaced.state.status,/Finished/);
+  });
+  const musicTask="Open new tab and search for ilayaraja songs and play one";
+  const watch="https://www.youtube.com/watch?v=abcdefghijk";
+  const songs=[{url:"https://www.youtube.com/watch?v=zzzzzzzzzzz",title:"Other songs"},
+    {url:watch+"&list=unrequested",title:"Ilaiyaraaja Golden Hits"}];
+  test(name+" opens matching YouTube results directly for typed and clear voice with or without Think",async()=>{
+    for(const voice of [false,true]) for(const deep of [false,true]) {
+      const r=await task(()=>assert.fail("unexpected model call"),{task:musicTask,voice,deep,offline:true,
+        youtubeResults:songs,play:()=>"playing",snapshot:()=>({video:"paused"})});
+      assert.deepEqual(r.actions.map(a=>[a.action,a.text]),[
+        ["create","https://www.youtube.com/results?search_query=ilayaraja+songs"],["navigate",watch]]);
+      assert.equal(r.calls.length+r.captures.length,0);
+      assert.equal(r.plays.length,1);
+      assert.equal(r.state.answer,"Playing: Ilaiyaraaja Golden Hits");
+      assert.equal(r.state.chats[0].question,musicTask);
+      assert.match(r.state.log.join("\n"),/0 AI calls/);
+    }
+  });
+  test(name+" review covers creation, result and playback without changing a declined tab",async()=>{
+    const opts={task:musicTask,reviewAll:true,youtubeResults:songs,play:()=>"playing",snapshot:()=>({video:"paused"})};
+    const declined=await task(done,{...opts,decline:true});
+    assert.equal(declined.actions.length,0);
+    assert.match(declined.approvals[0].target,/youtube\.com\/results/);
+    const r=await task(done,{...opts,approve:true});
+    assert.equal(r.approvals.length,3);
+    assert.equal(r.calls.length,0);
+    assert.equal(r.state.status,"Playing video");
+  });
+  test(name+" song matching preserves literal queries, site constraints and real watch IDs",()=>{
+    const p=require(path.join(root,"policy.js"));
+    for(const [task,query] of [["Search YouTube for Raja and play one of them","Raja"],
+      ["Find Raja songs and play any of them","Raja songs"],
+      ["Please look for Ilaiyaraaja songs, then play any one.","Ilaiyaraaja songs"],
+      ["Open YouTube and search for Raja hits and then play the first one","Raja hits"],
+      ['Find "Rock and Roll songs" and play one','Rock and Roll songs']]) {
+      assert.equal(p.youtubePlayRequest(task)?.query,query,task);
+    }
+    for(const text of ["Search for songs","Search Bing for songs and play one","Find songs on Spotify and play one",
+      "Search for my songs and play one","Search for chess and play one","Search for music and play one then subscribe",
+      "Search for videos and play one if free","Don't search for songs and play one","Search for songs but don't play one"])
+      assert.equal(p.youtubePlayRequest(text),null,text);
+    for(const row of [{url:watch+"&v=ABCDEFGHIJK",title:"Ilayaraja Songs"},
+      {url:watch,title:"Ilayaraja interview about songs"},{url:watch,title:"Ilayaraja songs",sponsored:true},
+      {url:"https://example.test/watch?v=abcdefghijk",title:"Ilayaraja songs"},{url:watch,title:"Latest Tamil Songs"}])
+      assert.equal(p.chooseYoutubeResult([row],"Ilayaraja songs"),null);
+    assert.equal(p.chooseYoutubeResult(songs,"ilayaraja songs",true),null);
+  });
+  test(name+" uses at most one constrained decision for ambiguous titles and never follows a model URL",async()=>{
+    const opts={task:musicTask,deep:true,youtubeResults:[{url:watch,title:"A Tamil melody"}],
+      play:()=>"playing",snapshot:()=>({video:"paused"})};
+    for(const proposal of [click("1"),click("99"),{action:"navigate",text:"https://outside.test/"}]){
+      const r=await task(()=>proposal,opts);
+      assert.equal(r.calls.length,1);
+      assert.equal(r.calls[0].deep,false);
+      assert.equal(r.calls[0].youtubeSelection,true);
+      assert.equal(r.calls[0].snapshot.controls[0].href,undefined);
+      assert.equal(r.plays.length,proposal.target==="1"?1:0);
+      assert.equal(r.actions.length,1+r.plays.length);
+      assert.match(r.state.log.join("\n"),/Requested effort · 1\. low/);
+    }
+  });
+  test(name+" keeps voice and Think local for navigation and exact button commands",async()=>{
+    for(const voice of [true,false]){
+      const a=await task(done,{task:"Open a new tab and search for books",deep:true,voice,offline:true});
+      assert.deepEqual(a.actions.map(a=>a.text),["https://www.google.com/search?q=books"]);
+      assert.match(a.state.status,/Finished/);
+      const r=await task(done,{task:"Open the More menu then switch over to Details",deep:true,voice,offline:true,
+        snapshot:menuPage});
+      assert.deepEqual(r.actions.map(a=>a.target),["1","2"]);
+      assert.equal(r.calls.length,0);
+      assert.match(r.state.status,/Finished/);
+    }
+  });
+  test(name+" watches an unchanged page locally and stops repeated wait proposals",async()=>{
+    const r=await task(()=>({action:"wait"}),{task:"Find a tutorial",voice:false,snapshot:()=>({controlSet:"stable",text:"Working"})});
+    assert.equal(r.calls.length,2);
+    assert.equal(r.actions.length,0);
+    assert.match(r.state.answer,/hasn’t changed/);
+  });
+  test(name+" retains player controls and warnings in a compact view, then expands missing context",async()=>{
+    const controls=Array.from({length:80},(_,i)=>({id:String(i),type:"button",label:"Item "+i}));
+    controls.push({id:"80",type:"button",label:"Play"},{id:"81",type:"button",label:"Confirm purchase"});
+    const r=await task((input,n)=>n===1?{action:"failed",target:"missing",text:"Subtitles"}:{action:"ask_user",text:"Which language?"},
+      {task:"Locate captions for this video",deep:true,voice:false,snapshot:()=>({video:"paused",controls})});
+    assert.equal(r.calls.length,2);
+    assert.equal(r.calls[0].snapshot.partial,true);
+    assert.equal(r.calls[0].snapshot.video,"paused");
+    assert.equal(r.calls[0].deep,false);
+    assert.deepEqual(r.calls[0].snapshot.controls.slice(-2).map(c=>c.label),["Play","Confirm purchase"]);
+    assert.equal(r.calls[1].snapshot.controls.length,82);
+    const complex=await task(()=>({action:"ask_user",text:"Which topics?"}),{task:"Compare two theories and explain their limitations",deep:true});
+    assert.ok(complex.calls[0].deep && !complex.calls[0].compact);
+  });
+  if(name==="firefox") test("GPT requests advertised minimal effort through Think recovery and keeps Fast off",async()=>{
+    const r=await task((data,n)=>n===1?{action:"failed",text:"Loading"}:{action:"ask_user",text:"Which player?"},
+      {chatgpt:true,deep:true,voice:false,task:"Locate captions for this video",snapshot:()=>({video:"paused"})});
+    assert.equal(r.calls.length,2);
+    assert.ok(r.calls.every(c=>c.effort==="minimal" && !c.high && !c.fast));
+    assert.match(r.state.log.join("\n"),/Requested effort · 1\. minimal · 2\. minimal/);
+  });
   test(name+" uses a fresh Play control on the matched YouTube page and never treats an ad as playback",async()=>{
     const url="https://www.youtube.com/watch?v=abcdefghijk";
     const result=await task((input,n)=>n===1?{action:"done",target:"Watch",text:"Started"}:{action:"click",target:"1"},{
@@ -639,7 +1129,7 @@ for (const name of ["firefox","chrome"]) {
     assert.equal(result.plays.length,1);
     assert.deepEqual(result.actions.map(a=>a.action),["navigate","navigate","click"]);
     assert.equal(result.actions[1].text,url);
-    assert.match(result.calls[1].retry,/ad is playing/);
+    assert.equal(result.calls.length,0);
     assert.equal(result.state.answer,"The video is playing.");
   });
   test(name+" verifies an already playing video without toggling it",async()=>{
@@ -668,12 +1158,10 @@ for (const name of ["firefox","chrome"]) {
     const result=await task(()=>({action:"click",target:"1"}),{task:"Play this video",
       snapshot:(n,actions)=>({text:"Lesson",video:actions.length?"playing":"paused",controls:[{id:"1",label:"Play",type:"button"}]})});
     assert.equal(result.state.answer,"The video is playing.");
-    assert.equal(result.calls.length,1);
+    assert.equal(result.calls.length,0);
     assert.equal(result.plays.length,1);
     assert.equal(result.actions.length,1);
     assert.equal(result.actions[0].playback,true);
-    assert.match(result.calls[0].retry,/Play button/);
-    assert.equal(result.calls[0].nativePlayTried,true);
   });
   test(name+" checks a still-paused player even if the title changed",async()=>{
     const result=await task((input,n)=>n===1?{action:"click",target:"1"}:done(input),
@@ -716,12 +1204,12 @@ for (const name of ["firefox","chrome"]) {
   });
   test(name+" reconsiders a needless question about a requested routine click",async()=>{
     const result=await task((input,n)=>n===1?{action:"ask_user",text:"Should I click Details?"}:
-      n===2?{action:"click",target:"2"}:done(input),{task:"Press the Details button"});
+      n===2?{action:"click",target:"2"}:done(input),{turbo:false,task:"Press the Details button"});
     assert.equal(result.state.answer,"Verified");
     assert.equal(result.actions.length,1);
     assert.match(result.calls[1].retry,/matching control/);
     const auth=await task(()=>({action:"ask_user",text:"Please click Details to grant permission."}),
-      {task:"Press the Details button"});
+      {turbo:false,task:"Press the Details button"});
     assert.equal(auth.calls.length,1);
     assert.equal(auth.actions.length,0);
     assert.match(auth.state.taskHelp.reason,/permission/);
@@ -795,7 +1283,7 @@ for (const name of ["firefox","chrome"]) {
     assert.equal(policy.directDestination("Open https://user:password@example.test/"),null);
     assert.equal(policy.hasEvidence({text:"Not Submitted"},"Submitted",true),false);
     const result=await task((input,n)=>n===1?{action:"click",target:"1"}:n===3?
-      {action:"click",target:"2"}:done(input),{task:"Click Details"});
+      {action:"click",target:"2"}:done(input),{turbo:false,task:"Click Details"});
     assert.deepEqual(result.actions.map(a=>a.target),["1","2"]);
     assert.equal(result.state.answer,"Verified");
     assert.match(result.calls[2].retry,/has not run/);
@@ -819,7 +1307,7 @@ for (const name of ["firefox","chrome"]) {
       const result=target==="1"?"More opened":"Details opened";
       if(input.snapshot.text===result)return {action:"done",text:result,target:result};
       return {action:"click",target};
-    },{task:"Click More and click Details",snapshot:(n,actions)=>({
+    },{turbo:false,task:"Click More and click Details",snapshot:(n,actions)=>({
       text:["Start","More opened","Details opened"][actions.length]
     })});
     assert.deepEqual(actions.map(a=>a.target),["1","2"]);
@@ -852,7 +1340,8 @@ for (const name of ["firefox","chrome"]) {
     assert.equal(result.state.answer,"Verified");
     assert.equal(result.actions.length,1);
     assert.equal(result.calls.length,2);
-    assert.equal(result.captures.length,2);
+    assert.equal(result.captures.length,0);
+    assert.ok(result.calls.every(c=>!c.image));
     assert.equal(result.calls[0].snapshot.id,"3");
     assert.ok(result.calls.every(c=>c.snapshot.loading && !c.retry));
   });
@@ -943,7 +1432,8 @@ for (const name of ["firefox","chrome"]) {
     assert.equal(result.calls[0].image,null);
     assert.equal(result.calls[1].snapshot.url,url);
     assert.deepEqual(result.reads,[url,url]);
-    assert.deepEqual(result.captures,[url]);
+    assert.deepEqual(result.captures,[]);
+    assert.ok(result.calls.every(c=>!c.image));
     assert.equal(result.actions.length,1);
   });
   test(name+" keeps verification read-only across a temporary blank tab after Submit",async()=>{

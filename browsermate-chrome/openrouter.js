@@ -240,6 +240,7 @@ globalThis.BrowsermateRouter = (() => {
   }
   async function call(key, model, input, signal, onText, allowPaid) {
     const payload=buildRequest(model,input,allowPaid);
+    input.onEffort?.(payload.reasoning?.effort || "default");
     const context={stage:"AI request",model:model.id,mode:input.mode,free:model.free,maxTokens:payload.max_tokens};
     const secrets=[key,...privateStrings(input)];
     const response=await request(API+"/chat/completions",{method:"POST",redirect:"error",credentials:"omit",signal,

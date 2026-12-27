@@ -24,7 +24,8 @@ function fixture(name, options={}) {
   const tabs={
     onActivated:{addListener(fn){activate=fn;}},
     onRemoved:{addListener(fn){removed=fn;}},
-    query:async opts=>list.filter(t=>!opts.active||t.active).map(t=>({...t})),
+    query:async opts=>list.filter(t=>!opts.active||t.active).map(t=>
+      t.id===8 && t.active && options.blankReads>0 && options.blankReads-- ? {...t,url:"about:blank"} : {...t}),
     get:async id=>({...list.find(t=>t.id===id)}),
     update:async(id,opts)=>{if(opts.active)select(id);return tabs.get(id);},
     create:async opts=>{
@@ -120,7 +121,17 @@ for (const name of ["chrome","firefox"]) {
       const result=await fixture(name)(task);
       assert.equal(result.state.error,false,result.state.status);
       assert.equal(result.list.find(t=>t.active).id,id);
+      if (task==="Open a new tab") assert.equal(result.list.find(t=>t.active).url,"https://www.google.com/");
       assert.ok(result.state.answer);
+    }
+  });
+  test(name+" waits for the default Google tab to commit without duplicating it",async()=>{
+    for(const blankReads of [2,100]){
+      const r=await fixture(name,{blankReads})("New tab");
+      assert.equal(r.list.length,4);
+      assert.equal(r.list.find(t=>t.active).url,"https://www.google.com/");
+      assert.equal(r.operations.length,0);
+      assert.match(r.state.answer,blankReads===2?/Opened https:\/\/www.google.com\//:/Still waiting/);
     }
   });
   test(name+" can switch tabs before a second explicit command",async()=>{

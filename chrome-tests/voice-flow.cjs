@@ -139,5 +139,16 @@ for(const browser of ["firefox","chrome"]) test(browser+" warms before speech, h
   await flush();
   assert.equal(task.value,"typed text Voice text");
   assert.equal(sent.length,2);
+  for (const uncertain of [true,false]) {
+    task.value="";
+    const command="Open new tab and search for ilayaraja songs and play one";
+    const instruction=await speak();
+    for(let i=0;i<6;i++)frame(0);
+    instruction.deliver({text:command,language:"en",uncertain});
+    await flush();
+    assert.equal(task.value,command);
+    assert.equal(sent.length,uncertain?2:3);
+    if(!uncertain) assert.deepEqual(sent.at(-1),[command,true]);
+  }
   assert.deepEqual(errors,[]);
 });

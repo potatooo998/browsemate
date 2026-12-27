@@ -135,6 +135,14 @@ async function timed(job, phase, operation) {
   try { return await operation(); }
   finally { setPhase(job,previous); }
 }
+// Use the dispatch boundary, excluding planning, model waits and failed
+// preflight checks as separate actions. Keep only elapsed times.
+function markAction(job) {
+  const t = job.timing, now = performance.now();
+  if (t.lastAction == null) t.firstAction = now-job.started;
+  else (t.gaps ??= []).push(now-t.lastAction);
+  t.lastAction = now;
+}
 function reportTiming(job) {
   if (job.mode !== "act") return;
   setPhase(job,"other");
@@ -144,12 +152,15 @@ function reportTiming(job) {
     "Page reads " + ms(Math.max(0,(t.read || 0)-t.render)) + " · Browser actions " + ms(t.action) +
       " · Waiting " + ms((t.wait || 0)+t.render) + " · Review " + ms(t.review)
   ];
+  if (t.firstAction != null) details.push("First action " + ms(t.firstAction) +
+    (t.gaps ? " · Between actions " + (t.gaps.length > 12 ? "(last 12) " : "") + t.gaps.slice(-12).map(ms).join(", ") : ""));
   if (!state.calls) details.push("0 AI calls");
   if (t.requests.length) {
     const provider = job.provider === "chatgpt" ? "ChatGPT" + (job.fast ? " (Fast requested)" : "") :
       job.provider === "openrouter" ? "OpenRouter" : "Gemini";
     details.push("Requests · " + t.requests.map((r,i) => (i+1) + ". " + ms(r.ms) +
       (r.setup == null ? "" : " (Codex setup " + ms(r.setup) + ")")).join(" · "));
+    details.push("Requested effort · " + t.requests.map((r,i) => (i+1) + ". " + (r.effort || "default")).join(" · "));
     details.push(state.calls + (state.calls === 1 ? " AI call" : " AI calls") + " · " +
       ((t.model || 0)/1000).toFixed(2) + "s waiting for " + provider);
   }
@@ -214,6 +225,7 @@ async function openTaskTab(job, request) {
   if (job.reviewAll) await approve(job, {action:"Open a new tab", text:url || "New tab"});
   await selectedTab(job);
   // Create inactive so onActivated can never fire before we know the ID.
+  markAction(job);
   const created = await chrome.tabs.create({
     windowId:job.windowId, active:false, ...(url ? {url} : request.task ? {url:"about:blank"} : {})
   });
@@ -221,17 +233,25 @@ async function openTaskTab(job, request) {
   job.tabId = created.id;
   job.blank = !url;
   await chrome.tabs.update(job.tabId, {active:true});
-  await selectedTab(job);
+  let tab = await selectedTab(job);
   log("Opened a new tab");
   if (!request.task) {
-    state.answer = url ? "Opened " + url + " in a new tab." : "Opened a new tab.";
+    // Firefox may still show the initial about:blank after activation.
+    // Observe the commit without injecting anything or retrying creation.
+    const pending = () => !tab.url || policy.blankTab(tab.url) || !!tab.pendingUrl;
+    for (let i=0; url && pending() && i<12; i++) {
+      await waitForPage(job,i<4 ? 40 : 150);
+      tab = await selectedTab(job);
+    }
+    state.answer = !url ? "Opened a new tab." : pending() ? "Opened a new tab. Still waiting for " + url :
+      tab.url === url ? "Opened " + url + " in a new tab." : "Opened a new tab. The destination redirected.";
     state.status = "New tab opened";
     return;
   }
   job.task = request.task;
   job.history.push({action:"new_tab",result:"New tab opened and selected. Continue the remaining task here."});
 }
-const controlSets = new WeakMap(), retainedEdits = new WeakMap(), fieldChecks = new WeakMap();
+const controlSets = new WeakMap(), retainedEdits = new WeakMap(), fieldChecks = new WeakMap(), viewClicks = new WeakMap();
 // A committed document can have usable controls long before its images
 // finish. Poll locally until there is something to act on or verify.
 function readSnapshot(job) {
@@ -288,6 +308,10 @@ async function scanPage(job) {
     if (snapshot.controls) {
       snapshot.controls = snapshot.controls.filter(control => !control.href || !policy.pageIssue(control.href));
       for (const control of snapshot.controls) {
+        if (control.clickFrom) {
+          viewClicks.set(snapshot,{from:control.clickFrom,control});
+          delete control.clickFrom;
+        }
         if (!control.editFrom) continue;
         const editIndex = job.fields?.ids.indexOf(control.editFrom) ?? -1;
         const grouped = editIndex >= 0 && job.fields.actions[editIndex].target === control.id;
@@ -334,7 +358,14 @@ async function checkSnapshot(job, snapshot, verifyDocument = false) {
   return tab;
 }
 let lastCapture = -Infinity;
-async function observe(job, includeImage = job.image) {
+function sameView(before, after) {
+  return controlSets.get(before) === controlSets.get(after) &&
+    JSON.stringify({...before,id:null}) === JSON.stringify({...after,id:null});
+}
+async function observe(job, includeImage, approvedPage) {
+  // An Ask checkbox is never authority to capture during a task.
+  includeImage = job.mode === "answer" ? includeImage && job.image : !!approvedPage;
+  if (approvedPage) await checkSnapshot(job,approvedPage,true);
   // Space captures before reading the page, so the sensitive-field check
   // and screenshot see the same state even on rapidly changing pages.
   if (includeImage) {
@@ -342,21 +373,33 @@ async function observe(job, includeImage = job.image) {
     if (remaining > 0) await timed(job,"wait",() => sleep(remaining));
   }
   const snapshot = await readSnapshot(job);
+  if (approvedPage && (snapshot.blank || snapshot.imageBlocked || !sameView(approvedPage,snapshot))) {
+    log("The page changed during review. Continuing without a screenshot.");
+    return {snapshot,image:null};
+  }
   if (snapshot.blank) return {snapshot,image:null};
   let image = null;
   if (includeImage && !snapshot.imageBlocked) {
-    await checkSnapshot(job, snapshot);
+    await checkSnapshot(job, snapshot, true);
     lastCapture = performance.now();
     image = await chrome.tabs.captureVisibleTab(job.windowId, {format: "jpeg", quality: 75});
     if (!job.deep) image = await compactScreenshot(image);
-    await checkSnapshot(job, snapshot);
+    await checkSnapshot(job, snapshot, true);
+    if (approvedPage) {
+      const current = await readSnapshot(job);
+      if (current.imageBlocked || !sameView(snapshot,current)) {
+        log("The page changed during capture. Screenshot discarded.");
+        image = null;
+      }
+      return {snapshot:current,image};
+    }
   }
   if (includeImage && snapshot.imageBlocked) log("Page image omitted: a sensitive input is visible.");
   return {snapshot, image};
 }
-async function observeWithTimeout(job, includeImage = job.image) {
+async function observeWithTimeout(job, includeImage = job.image, approvedPage) {
   let timeout;
-  try { return await Promise.race([observe(job, includeImage), new Promise((_, reject) => {
+  try { return await Promise.race([observe(job, includeImage, approvedPage), new Promise((_, reject) => {
     timeout = setTimeout(() => reject(new Error("Reading the page timed out. Try reloading the webpage or choosing another site.")), 15000);
   })]); } finally { clearTimeout(timeout); }
 }
@@ -365,52 +408,137 @@ function approve(job, action) {
 }
 async function reviewAction(job, action) {
   check(job);
+  const screenshot = action.action === "screenshot";
   const approved = await new Promise(resolve => {
     job.resolveApproval = resolve;
-    state.pending = {id: job.id + "-" + (++job.approvalNumber), description: action.control?.type === "code-editor" ? "Replace the entire editor contents? Review the solution below." : action.note || action.action, target: action.control?.label || action.text, text: ["type", "select", "message"].includes(action.action) ? action.text : ""};
-    update("Review this action");
+    state.pending = {id: job.id + "-" + (++job.approvalNumber), screenshot, description: action.control?.type === "code-editor" ? "Replace the entire editor contents? Review the solution below." : action.note || action.action, target: action.control?.label || action.text, text: ["type", "select", "message"].includes(action.action) ? action.text : ""};
+    update(screenshot ? "Review screenshot sharing" : "Review this action");
   });
   check(job);
   state.pending = null;
   job.resolveApproval = null;
   publish();
+  if (screenshot) return approved;
   if (!approved) throw new Error("Action declined. No further actions were taken.");
+}
+// A read injected into a departing Firefox document can hang until the
+// observation timeout. Give a link click a chance to commit, waking on
+// tab changes. A site may intercept the click and stay on the same page.
+async function waitForNavigation(job, tab, attempts) {
+  for (let i = 0; i < attempts; i++) {
+    const next = await selectedTab(job);
+    if (next.status === "loading" || next.url !== tab.url || next.pendingUrl) return;
+    await waitForPage(job,50);
+  }
 }
 async function execute(job, action, snapshot) {
   const tab = await checkSnapshot(job, snapshot);
+  if (action.action !== "wait") markAction(job);
   if (action.action === "navigate" || action.action === "back") {
     job.blank = false;
     job.departing = {url:tab.url, id:snapshot.id};
     if (action.action === "navigate") await chrome.tabs.update(job.tabId, {url:action.text});
     else await chrome.tabs.goBack(job.tabId);
-    // Bridge the interval before the browser reports navigation starting.
-    for (let i = 0; i < 10; i++) {
-      const next = await selectedTab(job);
-      if (next.status === "loading" || next.url !== tab.url) return;
-      await waitForPage(job,50);
-    }
+    await waitForNavigation(job,tab,10);
     return;
   }
   if (action.action === "wait") {
     // Poll locally so a fast update can cut the wait short. The next model
-    // call still gets a fresh snapshot and any requested screenshot.
+    // decision always uses a fresh text observation.
     let page = snapshot;
-    for (const delay of [80,160,280,480]) {
+    const delays = job.turbo ? [60,120,240,400,600,800,1000] : [80,160,280,480];
+    job.unchangedWait = false;
+    for (const delay of delays) {
       await waitForPage(job,delay,page);
       page = await readSnapshot(job);
       if (page.url !== snapshot.url || page.text !== snapshot.text || page.loading !== snapshot.loading || page.video !== snapshot.video ||
-          JSON.stringify(page.controls) !== JSON.stringify(snapshot.controls)) break;
+          JSON.stringify(page.controls) !== JSON.stringify(snapshot.controls)) return;
     }
+    job.unchangedWait = job.turbo && controlSets.has(page);
     return;
   }
   const result = await performAction(job.tabId,action,snapshot);
   check(job);
-  if (action.action === "scroll") { if (!job.turbo) await waitForPage(job,40); }
+  if (action.action === "click" && action.control?.href && action.control.href !== snapshot.url) {
+    job.departing = {url:tab.url, id:snapshot.id};
+    await waitForNavigation(job,tab,4);
+  } else if (action.action === "scroll") { if (!job.turbo) await waitForPage(job,40); }
   else if (!result?.settling) await waitForPage(job,action.action === "type" ? 200 : 500,snapshot);
 }
+// Only the background owns the suspended loop. A reply is data for its
+// current goal, never another start command or approval.
+let clarification;
+function discardQuestion() {
+  if (!clarification) return;
+  const old = clarification;
+  clarification = null;
+  old.job.controller.abort();
+  old.reject(new DOMException("Question dismissed","AbortError"));
+  state.taskHelp = null;
+  state.status = "Question dismissed";
+}
+const privateQuestion = /\b(?:password|passcode|pin|otp|verification code|security code|card number|credit card|cvv|secret key|api key|captcha|log[- ]?in|sign[- ]?in|authenticate|permission|consent|screenshot|directly on the (?:page|site|website)|private details)\b/i;
+async function askForReply(job,question,page) {
+  if (!question || job.pendingAction || job.effect?.sensitive || privateQuestion.test(question) ||
+      /\b(?:blocked playback|blocked automatic|couldn’t verify|hasn’t changed|buffering|click play on|unconfirmed)\b/i.test(question)) return;
+  const tab = await selectedTab(job);
+  if (tab.pendingUrl || page && page.url !== tab.url) return;
+  const id = job.id + "/reply/" + (job.replies.length+1);
+  const activity = state.log;
+  reportTiming(job);
+  const previous = setPhase(job,"review");
+  const answer = await new Promise((resolve,reject)=>{
+    clarification = {id,job,url:tab.url,resolve,reject};
+    run = null;
+    state.running = false;
+    state.answer = question;
+    state.taskNotice = "";
+    state.taskHelp = {title:"I need your help",reason:question,replyId:id,edit:job.mode === "act"};
+    update("Waiting for your input");
+  });
+  check(job);
+  setPhase(job,previous);
+  state.log = activity;
+  const step = job.completed.length + 1;
+  job.replies.push({step,question,answer});
+  job.suggestion = job.route = job.fields = undefined;
+  job.retries = 0;
+  job.retryReason = undefined;
+  job.clarified = true;
+  state.replies = job.replies.slice();
+  log("Received your reply. Checking the current page.");
+  return answer;
+}
+async function replyToTask(message) {
+  const pending = clarification;
+  if (!pending || run || starting || !state.enabled || pending.id !== message.id || state.turnId !== pending.job.id)
+    return {error:"This question is no longer active."};
+  const answer = typeof message.text === "string" && message.text.trim();
+  if (!answer || answer.length>2000) return {error:"Enter a reply of up to 2,000 characters."};
+  if (privateQuestion.test(answer) || /\b(?:\d[ -]?){13,19}\b/.test(answer))
+    return {error:"Enter private information directly on the website."};
+  const {job} = pending;
+  const [tab] = await chrome.tabs.query({active:true,windowId:job.windowId});
+  if (pending !== clarification || run || starting || !state.enabled) return {error:"This question is no longer active."};
+  if (!tab || tab.id !== job.tabId || tab.pendingUrl || tab.url !== pending.url ||
+      message.windowId !== job.windowId || message.tabId !== job.tabId)
+    return {error:"Return to the original tab and page before replying."};
+  clarification = null;
+  run = job;
+  state.running = true;
+  state.taskHelp = null;
+  state.answer = "";
+  update("Continuing your task…");
+  pending.resolve(answer);
+  return {ok:true,state};
+}
+function taskValues(job) {
+  return [job.task,...job.replies.map(r=>r.answer)].join("\n");
+}
 function stop(message = "Stopped. Requests already sent may still consume quota.") {
+  discardQuestion();
   if (run) {
-    if (run.timing.phase === "model") run.timing.requests.push({ms:performance.now()-run.timing.since});
+    if (run.timing.phase === "model") run.timing.requests.push({ms:performance.now()-run.timing.since,effort:run.timing.effort});
     reportTiming(run);
     clearTimeout(run.streamTimer);
     run.controller.abort();
@@ -430,11 +558,21 @@ async function start(message) {
   if (!task || task.length > 12000) throw new Error("Enter a task or question of up to 12,000 characters.");
   const {tabRequest,switchFirst,follow,command,local} = policy.taskRequest(message.mode, task);
   if (tabRequest?.url) policy.safeURL(tabRequest.url);
-  const turbo = state.turbo && message.mode === "act" && !message.deep && !message.image && !message.voice;
-  const localOnly = (!key || !model) && policy.localCandidate(message.mode,follow,{turbo});
+  const taskMode = message.mode === "act";
+  const youtube = taskMode && policy.youtubePlayRequest(follow);
+  const quick = taskMode && policy.quickTask(follow);
+  const leading = taskMode && state.turbo && message.deep && !message.voice && !youtube && policy.leadingCommands(follow);
+  const turbo = !!(state.turbo && taskMode && (quick || leading || !message.deep && !message.voice));
+  // Start the requested navigation at tab creation. Still verify a follow-up
+  // task against the committed document before declaring success.
+  if (tabRequest?.task && !command && (youtube || turbo && (quick || leading))) {
+    const first = youtube ? youtube.url : policy.routine(policy.turboGoals(follow)?.[0] || follow)?.destination;
+    if (first) tabRequest.url = policy.safeURL(first);
+  }
+  const localOnly = (!key || !model) && policy.localCandidate(message.mode,follow,{turbo,voice:message.voice,deep:message.deep});
   if (!local && !localOnly && !key) throw new Error(provider === "openrouter" ? "Sign in to OpenRouter in Settings first." : "Add your Gemini API key in Settings first.");
   if (!local && !localOnly && provider === "openrouter") {
-    BrowsermateRouter.validateModel(model, {image:message.image === true, mode:message.mode === "act" ? "act" : "answer"}, state.routerPaid);
+    BrowsermateRouter.validateModel(model, {image:message.mode !== "act" && message.image === true, mode:message.mode === "act" ? "act" : "answer"}, state.routerPaid);
   }
   const reservation = {};
   starting = reservation;
@@ -454,14 +592,16 @@ async function start(message) {
   } finally {
     if (starting === reservation) starting = null;
   }
-  const job = {id: ++nextId, approvalNumber:0, tabId: tab.id, windowId: tab.windowId, tabRequest, switchFirst, command, blank:policy.blankStart(tab), controller: new AbortController(), task:switchFirst ? follow : task, voice:message.voice === true,
-    mode: message.mode === "act" ? "act" : "answer", image: message.image === true, deep: message.deep === true,
-    turbo, localOnly,
+  discardQuestion();
+  const job = {id: ++nextId, replies:[], approvalNumber:0, tabId: tab.id, windowId: tab.windowId, tabRequest, switchFirst, command, blank:policy.blankStart(tab), controller: new AbortController(), task:switchFirst ? follow : task, voice:message.voice === true,
+    mode: message.mode === "act" ? "act" : "answer", image: message.mode !== "act" && message.image === true, deep: message.deep === true,
+    turbo, quick, leading, youtube, localOnly,
     autoApprove: state.autoApprove,
     reviewAll: !state.autoApprove && message.reviewAll === true, provider, model, key, allowPaid: state.routerPaid, history: [], started: performance.now()};
   job.timing = {phase:"other",since:job.started,render:0,local:0,retries:0,requests:[]};
+  job.onAction = () => markAction(job);
   run = job;
-  Object.assign(state, {turnId:job.id, taskNotice:"", taskHelp:null, running: true, error: false, startedAt: Date.now(), question: task, log: [], answer: "", pending: null, tokens: 0, calls: 0});
+  Object.assign(state, {turnId:job.id, replies:[], taskNotice:"", taskHelp:null, running: true, error: false, startedAt: Date.now(), question: task, log: [], answer: "", pending: null, tokens: 0, calls: 0});
   update(job.mode === "answer" ? "Reading this page…" : "Starting your task…");
   processJob(job); // Deliberately returns immediately; only this explicit command starts work.
   return {ok: true, state};
@@ -482,81 +622,161 @@ async function retryRead(job, read) {
 }
 async function playOnPage(job, snapshot, youtube = false) {
   await checkSnapshot(job, snapshot);
+  markAction(job);
   const result = await callPage(job.tabId,"playVisibleVideo",snapshot.id,youtube);
   check(job);
   return result;
+}
+async function callModel(job,input) {
+  check(job);
+  state.calls++;
+  if (job.replies.length) input.replies = job.replies.slice();
+  job.timing.effort = undefined;
+  input.onEffort = value => { job.timing.effort = value; };
+  const controller = new AbortController();
+  const abort=()=>controller.abort();
+  job.controller.signal.addEventListener("abort",abort,{once:true});
+  const timer=setTimeout(abort,90000);
+  const previous = setPhase(job,"model");
+  const requestStart = job.timing.since;
+  let result;
+  try {
+    const answer=job.provider==="openrouter"?BrowsermateRouter.call:BrowsermateAI.call;
+    result=await answer(job.key, job.model, input, controller.signal, text=>{
+      if (run===job && !controller.signal.aborted) {
+        const first=!state.answer;
+        if (first) state.status=`Answer streaming · first text in ${((performance.now()-job.started)/1000).toFixed(1)}s`;
+        state.answer+=text; publishChunk(job,first);
+      }
+    },job.allowPaid);
+  } finally {
+    setPhase(job,previous);
+    const ms = job.timing.since-requestStart;
+    const setup = result?.setupMs;
+    job.timing.requests.push({ms,effort:job.timing.effort,setup:Number.isFinite(setup) && setup >= 0 && setup <= ms + 1 ? setup : undefined});
+    clearTimeout(timer);
+    job.controller.signal.removeEventListener("abort",abort);
+  }
+  check(job);
+  state.tokens+=result.usage?.totalTokenCount || 0;
+  return result;
+}
+async function readYoutubeRows(job,watch) {
+  const result = await timed(job,"read",() => retryRead(job,async () => {
+    await loadPageTools(job.tabId);
+    check(job);
+    return callPage(job.tabId,"youtubeResults",watch);
+  }));
+  const rows = policy.youtubeRows(Array.isArray(result) ? result : result?.rows || []);
+  if (result?.id) job.toolsAt = result.url;
+  return {rows,page:result?.id ? result : undefined};
 }
 async function youtubeTask(job, request) {
   if (request.kind === "needs-title") return "Which YouTube video should I play? Give me a title or topic.";
   let expected, title;
   if (request.kind === "search") {
     update("Searching YouTube…");
-    if (job.blank) await readSnapshot(job);
-    else await activeTab(job);
-    job.blank = false;
-    await chrome.tabs.update(job.tabId, {url: request.url});
-    let match;
-    const searchStarted = performance.now();
-    for (let count = 0; count < (job.turbo ? 80 : 14) && performance.now()-searchStarted < 7000; count++) {
-      let resultsPage;
-      const tab = await activeTab(job, true);
-      if (!tab) { await waitForPage(job,500); continue; }
-      const url = new URL(tab.url);
-      if (url.origin === "https://www.youtube.com" && url.pathname === "/results" && url.searchParams.get("search_query") === request.query && !tab.pendingUrl) {
-        const watch = job.turbo && !!chrome.tabs.onUpdated;
-        const result = await timed(job,"read",() => retryRead(job, async () => {
-          await loadPageTools(job.tabId);
-          check(job);
-          return await callPage(job.tabId,"youtubeResults",watch);
-        }));
-        const rows = Array.isArray(result) ? result : result?.rows;
-        if (result?.id && result.url === tab.url) {
-          job.toolsAt = tab.url;
-          resultsPage = result;
-        }
-        match = policy.chooseYoutubeResult(rows || [], request.query);
-        if (match || ((job.turbo ? performance.now()-searchStarted >= 1000 : count>=2) && rows?.some(row => row.title))) break;
-      }
-      await waitForPage(job,500,resultsPage);
+    if (job.tabRequest?.url !== request.url) {
+      if (job.reviewAll) await approve(job,{action:"Search YouTube",text:request.url});
+      if (job.blank) await readSnapshot(job);
+      else await activeTab(job);
+      job.blank = false;
+      markAction(job);
+      await chrome.tabs.update(job.tabId,{url:request.url});
     }
-    const tab = await activeTab(job);
-    const url = new URL(tab.url);
-    if (url.origin !== "https://www.youtube.com" || url.pathname !== "/results" || url.searchParams.get("search_query") !== request.query) return "The tab left the YouTube results, so I stopped.";
+    const results = tab => !tab.pendingUrl && policy.atDestination({destination:request.url,search:"search_query"},tab.url);
+    const watch = job.turbo && !!chrome.tabs.onUpdated;
+    const deadline = performance.now() + 7000;
+    let match, rows = [], seenAt, resultsPage;
+    for (let count=0; count<100 && performance.now()<deadline; count++) {
+      const tab = await activeTab(job,true);
+      if (tab && results(tab)) {
+        ({rows,page:resultsPage} = await readYoutubeRows(job,watch));
+        if (resultsPage && resultsPage.url !== tab.url) return "The YouTube results changed. Check the tab.";
+        match = policy.chooseYoutubeResult(rows,request.query,request.first);
+        if (match) break;
+        if (rows.length) {
+          seenAt ??= performance.now();
+          if (performance.now()-seenAt >= 400 || !watch) break;
+        }
+      }
+      await waitForPage(job,job.turbo && count<6 ? 70 : 300,resultsPage);
+    }
+    const left = "The tab left the YouTube results, so I stopped.";
+    if (!results(await activeTab(job))) return left;
     job.history.push({action:"navigate",result:"Opened YouTube search results for the requested topic."});
-    if (!match) {
-      job.retryReason = "Find a relevant visible YouTube result for the requested title or topic. Choose the best clear match. If none match, ask for a more specific title.";
+    if (!rows.length) {
+      job.retryReason = "No visible YouTube watch result yet. Look for the requested title or report a missing target.";
       return null;
+    }
+    let confirm = false;
+    if (!match) {
+      const clarify = "I couldn’t match a video confidently. Reply with the title you want me to search for.";
+      if (job.localOnly || request.first) return {clarify};
+      // A single decision may select an existing row. It cannot supply a
+      // destination, operate the page or authorize a different action.
+      update("Checking the visible YouTube titles…");
+      const controls = rows.map(({title},i)=>({id:String(i+1),label:title,type:"link"}));
+      const {action} = await callModel(job,{task:job.task,mode:"act",voice:job.voice,
+        deep:false,compact:true,fast:job.fast,youtubeSelection:true,
+        snapshot:{url:request.url,title:"YouTube search results",text:"",controls}});
+      match = rows[controls.findIndex(c=>c.id===action?.target)];
+      if (!match || action.action !== "click") return {clarify};
+      confirm = action.confirm === true;
     }
     expected = match.url;
     title = match.title;
+    const review = job.reviewAll || confirm && !job.autoApprove;
+    if (review) await approve(job,{action:"Open YouTube video",text:title + " · " + expected});
+    if (!results(await activeTab(job))) return left;
+    if (review || state.calls) {
+      const fresh = await readYoutubeRows(job,watch);
+      if (!fresh.rows.some(row=>row.url===expected && row.title===title) ||
+          request.first && fresh.rows[0]?.url !== expected || !results(await activeTab(job)))
+        return "The selected video changed. Check the YouTube results.";
+    }
     update("Opening the matching YouTube video…");
-    await chrome.tabs.update(job.tabId, {url: expected});
+    markAction(job);
+    await chrome.tabs.update(job.tabId,{url:expected});
   } else {
-    const tab = await activeTab(job);
-    expected = policy.youtubeWatchURL(tab.url);
+    expected = policy.youtubeWatchURL((await activeTab(job)).url);
     if (!expected) return "Open the YouTube video first, or give me a title to search for.";
   }
-  for (let count = 0; count < 16; count++) {
-    const tab = await activeTab(job, true);
-    if (!tab) { await waitForPage(job,500); continue; }
-    if (policy.youtubeWatchURL(tab.url) === expected && !tab.pendingUrl) {
-      const {snapshot} = await retryRead(job, () => observeWithTimeout(job, false));
-      if (policy.youtubeWatchURL(snapshot.url) !== expected) return "The tab left the video before I could play it.";
-      const result = await playOnPage(job, snapshot, true);
-      if (result === "playing") return {answer:title ? `Playing: ${title}` : "The YouTube video is playing."};
-      if (result === "ad") {
-        update("Waiting for the YouTube ad to finish…");
-        await waitForPage(job,1500,snapshot);
-        continue;
-      }
-      if (result === "blocked") return "I opened the video, but Chrome blocked playback from the sidebar. Click Play on the video.";
-      job.watchURL = expected;
-      if (result === "not-started") job.nativePlayURL = snapshot.url;
-      job.history.push({action:"play",result:"Playback unconfirmed on the requested YouTube video."});
-      job.retryReason = "Check playback on this video. Try the visible Play control if paused, or identify what is blocking it. Stay on this video.";
+  const left = "The tab left the video before I could play it.";
+  const playing = {answer:title ? "Playing: " + title : "The YouTube video is playing."};
+  const deadline = performance.now() + 10000;
+  for (let count=0; count<100 && performance.now()<deadline; count++) {
+    const tab = await activeTab(job,true);
+    if (!tab || tab.pendingUrl || policy.youtubeWatchURL(tab.url) !== expected) {
+      await waitForPage(job,job.turbo && count < 8 ? 70 : 300);
+      continue;
+    }
+    const {snapshot} = await retryRead(job, () => observeWithTimeout(job,false));
+    if (policy.youtubeWatchURL(snapshot.url) !== expected) return left;
+    job.watchURL = expected;
+    if (snapshot.video === "playing") {
+      await checkSnapshot(job,snapshot,true);
+      return playing;
+    }
+    if (["ad","buffering"].includes(snapshot.video)) {
+      update(snapshot.video === "ad" ? "Waiting for the YouTube ad to finish…" : "Waiting for playback…");
       return null;
     }
-    await waitForPage(job,500);
+    if (job.turbo && controlSets.has(snapshot) && (!snapshot.video || snapshot.video === "unavailable")) {
+      await waitForPage(job,250,snapshot);
+      continue;
+    }
+    if (job.reviewAll) await approve(job,{action:"Play video",text:title || expected});
+    const result = await playOnPage(job,snapshot,true);
+    if (result === "playing") {
+      if (policy.youtubeWatchURL((await activeTab(job)).url) !== expected) return left;
+      return playing;
+    }
+    if (result === "blocked") return "I opened the video, but Chrome blocked playback from the sidebar. Click Play on the video.";
+    if (result === "not-started") job.nativePlayURL = snapshot.url;
+    job.history.push({action:"play",result:"Playback unconfirmed on the requested YouTube video."});
+    job.retryReason = "Check playback on this video. Try the visible Play control if paused, or identify what is blocking it. Stay on this video.";
+    return null;
   }
   return "I couldn’t verify playback. Check the YouTube tab for a prompt or an unavailable video.";
 }
@@ -600,10 +820,27 @@ async function verifyResult(job, action, page, goal, localEdit = false) {
   if (action.action === "done" && !alreadyPlaying && !policy.requiredAction(goal, job.history.slice(job.goalStart), before)) {
     throw completionError("The requested action has not run for this goal.");
   }
+  const request = policy.stepRequest(goal,job.steps[job.completed.length-1]);
+  if (action.action === "done" && !job.youtube && request?.destination && !policy.atDestination(request,page.url))
+    throw completionError("The requested destination isn’t open yet.");
   const quote = playback ? "video=playing" : action.target.trim() || action.text.trim();
   if (page.controls?.some(control => control.editRejected)) {
     throw completionError("The field did not retain the requested value.");
   }
+  if (before && !job.fields && !before.coding && ["type","select"].includes(job.effect.entry.action) &&
+      before.url === page.url && controlSets.has(before) && retainedEdits.get(page) !== job.effect.entry.target)
+    throw completionError("The requested field change is unconfirmed.");
+  function wrongState(view) {
+    if (action.action !== "done" || !request?.label || before && before.url !== view.url ||
+        !(request.toggle !== undefined || request.item || request.view)) return false;
+    const current = view.controls.filter(c=>policy.labelMatches(request,c.label));
+    const value = current.length === 1 ? policy.toggleValue(current[0]) : undefined;
+    // A disclosure may reveal a panel without exposing aria-expanded.
+    // In that case normal evidence checks still require a new visible result.
+    if (value === undefined) return request.toggle !== undefined && !request.expanded;
+    return value !== (request.toggle ?? true);
+  }
+  if (wrongState(page)) throw completionError("The requested control is not in the expected state.");
   if (!policy.hasEvidence(page, quote, !!before) || (before && policy.hasEvidence(before, quote))) {
     throw completionError("No new page evidence confirms this result.");
   }
@@ -611,7 +848,7 @@ async function verifyResult(job, action, page, goal, localEdit = false) {
   // the original document and re-read only the page, never a second image.
   await checkSnapshot(job, page, true);
   const {snapshot} = await observeWithTimeout(job, false);
-  if (snapshot.url !== page.url || (localEdit && retainedEdits.get(snapshot) !== retainedEdits.get(page)) ||
+  if (snapshot.url !== page.url || wrongState(snapshot) || ((localEdit || retainedEdits.has(page)) && retainedEdits.get(snapshot) !== retainedEdits.get(page)) ||
       snapshot.controls?.some(control => control.editRejected) ||
       !policy.hasEvidence(snapshot, quote, !!before)) {
     throw completionError("The result changed while checking it.");
@@ -671,6 +908,9 @@ function taskHelp(job, error) {
 }
 async function retryStep(job,error,reason) {
   check(job);
+  if (job.route?.dispatched && job.effect?.before === job.route.dispatched)
+    job.pendingAction = job.effect.entry;
+  job.route = undefined;
   const d=error.diagnostic;
   const status=Number(d?.code) || d?.http_status || error.httpStatus;
   const header=d?.["retry-after"] || error.retryAfter;
@@ -708,8 +948,7 @@ async function retryStep(job,error,reason) {
   check(job);
 }
 function unchangedPage(before, after) {
-  if (!controlSets.has(before) || controlSets.get(before) !== controlSets.get(after)) return false;
-  return JSON.stringify({...before,id:null}) === JSON.stringify({...after,id:null});
+  return controlSets.has(before) && sameView(before,after);
 }
 function beginFields(job,page,actions,sample,batch=false) {
   job.fields = {page,actions,ids:[],sample,batch};
@@ -742,7 +981,7 @@ async function continueFields(job,page) {
     const comparable = ({id,fictionalDraft,controls,...page}) => JSON.stringify({
       ...page, controls:controls.map(c => {
         if (!previous.some(a => a.target === c.id)) return c;
-        const {state,empty,occupied,...rest} = c;
+        const {state,selected,empty,occupied,...rest} = c;
         return rest;
       })
     });
@@ -778,7 +1017,61 @@ async function continueFields(job,page) {
   // handle. Keep the original node identities and retained-value checks.
   group.more = group.batch && group.actions.length % 6 === 0;
 }
+// Only continue on the exact verified page. The clicked DOM node must
+// survive both reads, even if a reload recreates identical control labels.
+async function followRoute(job,step,index,goal,page) {
+  const route = job.route, request = route.requests[index];
+  job.route = undefined;
+  if (!request || job.retries || job.pendingAction || job.reviewAll) return;
+  if (!step) {
+    if (!unchangedPage(route.page,page)) return;
+    const action = policy.plannedControl(request,page);
+    if (!action || (!index && action.target !== route.first)) return;
+    job.route = {...route,dispatched:page};
+    return action;
+  }
+  const before = job.effect?.before;
+  if (step !== 1 || !before || job.effect.sensitive) return;
+  const proof = policy.changedToggle(goal,job.effect,page,request);
+  const retained = snapshot => {
+    const click = viewClicks.get(snapshot);
+    return click?.from === before.id && click.control.state === proof &&
+      click.control.label === job.effect.entry.target && !snapshot.loading;
+  };
+  // An uncertain result can only be inspected. No queued action survives.
+  job.pendingAction = job.effect.entry;
+  if (!proof || !retained(page)) return;
+  const done = {action:"done",target:proof,text:"Opened " + job.effect.entry.target + "."};
+  const fresh = await verifyResult(job,done,page,goal);
+  if (!retained(fresh) || !unchangedPage(page,fresh)) return;
+  job.pendingAction = undefined;
+  if (route.requests[index+1]) job.route = {requests:route.requests,page:fresh};
+  return done;
+}
+// Scrolling during discovery is read-only with respect to the task. It
+// must not overwrite the last dispatched action or count as goal evidence.
+const SEARCH_RETRIES = 4;
+async function seekControl(job,page,label,advance) {
+  if (!controlSets.has(page) || !page.viewport || page.coding || page.blank) return false;
+  await checkSnapshot(job,page,true);
+  const name = String(label || "").slice(0,180);
+  const moved = await callPage(job.tabId,"seek",page.id,name,advance);
+  check(job);
+  return moved;
+}
+function missingHelp(job,goal,reason) {
+  const completed = job.completed.length;
+  const progress = completed ? "Completed " + completed + " of " + job.steps.length + " steps. " : "";
+  // Keep the remaining literal user goals for Edit. Never prefill an
+  // AI-generated plan as a new user instruction or replay a partial step.
+  if (job.explicit && job.goalStart === job.history.length) {
+    const left = job.steps.slice(completed);
+    job.remaining = left.length === 1 ? left[0] : left.map((goal,i)=>(i+1)+". "+goal).join("\n");
+  }
+  return {action:"ask_user",terminal:true,text:progress + reason + " Still needed — " + goal};
+}
 async function nextDecision(job,step,limit,multi) {
+  let searches = 0, screenshotFor;
   for (;;) {
     check(job);
     let phase="observe";
@@ -789,26 +1082,37 @@ async function nextDecision(job,step,limit,multi) {
       const suggestion = job.suggestion;
       job.suggestion = undefined;
       const planOnly = multi && !currentStep;
-      const direct = job.mode === "act" && !planOnly && !job.voice && !job.deep && !job.pendingAction &&
+      const direct = !job.clarified && job.mode === "act" && !planOnly && !job.youtube && !job.pendingAction &&
+        (job.turbo && (job.quick || job.leading && index < job.steps.length-1) || !job.voice && !job.deep) &&
         (!currentStep || job.explicit) && !/\b(?:if|unless|except|without|before|until|not|never)\b/i.test(job.task);
       const request = direct && job.turbo && policy.stepRequest(goal,job.steps[index-1]);
       const destination = request?.destination || direct && policy.directDestination(goal);
       const simplePlay = job.mode === "act" && !planOnly && !job.blank && !job.pendingAction &&
         (!currentStep || job.explicit) && policy.isDirectPlayRequest(goal);
-      const tryPlayer = simplePlay && step === 0 && !job.retries && !job.reviewAll;
-      const observation = await observeWithTimeout(job, job.image && !destination && !tryPlayer);
+      const tryPlayer = simplePlay && step === 0 && !job.retries;
+      // Consume the approval before any asynchronous operation. A timeout,
+      // model error or retry can never reuse this permission or its image.
+      const approvedPage = screenshotFor;
+      screenshotFor = undefined;
+      const observation = await observeWithTimeout(job,job.image,approvedPage);
       check(job);
       let page = observation.snapshot;
+      if (request?.label && !step && !job.retries && !job.fields && !page.blank && !page.coding &&
+          !page.controls.some(c=>policy.labelMatches(request,c.label)) &&
+          await seekControl(job,page,request.label,false)) {
+        page = observation.snapshot = await readSnapshot(job);
+      }
       // Unrelated links can be ready while the requested control is still
       // rendering. Wait locally, waking as soon as the target is usable.
       if (request?.label && !step && !job.retries && !page.blank && !page.coding && !job.fields &&
+          (!request.view && !request.optionsMenu || job.history.length || page.loading) &&
           chrome.tabs.onUpdated && controlSets.has(page)) {
         const initialURL = page.url;
         const until = performance.now() + (page.loading ? 2500 : 450);
         for (let i=0; i<40 && performance.now()<until && !policy.routineControl(request,page) && !policy.directControl(goal,page); i++) {
           // An exact but unsupported target needs a decision, not a timer.
           if (page.controls.some(c => policy.labelMatches(request,c.label))) break;
-          await waitForPage(job,Math.min(100,until-performance.now()),page);
+          await waitForPage(job,Math.min(i < 5 ? 32 : 90,until-performance.now()),page);
           page = observation.snapshot = await readSnapshot(job);
           if (page.url !== initialURL) throw Object.assign(new Error("The page changed while waiting for a control."), {stalePage:true});
           if (page.blank || page.coding) break;
@@ -816,6 +1120,18 @@ async function nextDecision(job,step,limit,multi) {
       }
       if (job.watchURL && policy.youtubeWatchURL(page.url) !== job.watchURL)
         throw Object.assign(new Error("The tab left the requested video. Return to the video to continue."), {pageUnavailable:true});
+      const playback = simplePlay || job.watchURL;
+      if (playback && !job.pendingAction && ["buffering","ad"].includes(page.video)) {
+        const until = performance.now() + (page.video === "ad" ? 30000 : 8000);
+        const url = page.url;
+        for (let i=0; i<100 && performance.now()<until && ["buffering","ad"].includes(page.video); i++) {
+          await waitForPage(job,page.video === "ad" ? 1000 : 250,page);
+          page = observation.snapshot = await readSnapshot(job);
+          if (page.url !== url) throw Object.assign(new Error("The video page changed."),{pageUnavailable:true});
+        }
+        if (["buffering","ad"].includes(page.video))
+          return {observation,action:{action:"ask_user",text:"Playback is still waiting on an ad or buffering. Check the player."}};
+      }
       const nativePlayTried = job.nativePlayURL === page.url;
       const nativeButton = job.mode === "act" && !planOnly && !job.pendingAction && policy.nativePlayButton(goal,page);
       const allowPlay = job.mode === "act" && !nativePlayTried && !planOnly && step < limit && !job.pendingAction &&
@@ -825,12 +1141,32 @@ async function nextDecision(job,step,limit,multi) {
         if (changedPage(tab, observation.snapshot))
           throw Object.assign(new Error("The page changed while reading it."), {stalePage:true});
       }
+      if (job.route) {
+        const action = await followRoute(job,step,index,goal,page);
+        if (action) return {observation,action};
+      }
       if (job.fields && (!job.fields.complete || job.fields.more)) {
         const action = await continueFields(job,page);
         if (action) return {observation,action};
       }
-      if (job.mode === "act" && !step && !job.steps.length && !job.pendingAction) {
-        if (job.turbo && !job.reviewAll && !job.retries && controlSets.has(page)) {
+      if (job.replyChoice && !job.pendingAction) {
+        const {request,labels,position} = job.replyChoice;
+        job.replyChoice = undefined;
+        const matches = page.controls.filter(c=>policy.labelMatches(request,c.label));
+        const selected = matches[position];
+        if (selected && JSON.stringify(matches) === labels) {
+          const action = policy.routineControl(request,{...page,controls:[selected]});
+          if (action?.action === "click" && !policy.playbackGoal(goal,page)) return {observation,action};
+        }
+      }
+      if (job.replyField && !job.pendingAction) {
+        const {label,kind,value} = job.replyField;
+        job.replyField = undefined;
+        const action = policy.routineControl({label,kind,value},page);
+        if (action?.control && !action.control.occupied) return {observation,action};
+      }
+      if (job.mode === "act" && !job.clarified && !step && !job.steps.length && !job.pendingAction) {
+        if (job.turbo && !job.voice && !job.deep && !job.reviewAll && !job.retries && controlSets.has(page)) {
           const values = policy.localAssignments(job.task,page);
           if (values) {
             const action = beginFields(job,page,values,false,true);
@@ -841,8 +1177,8 @@ async function nextDecision(job,step,limit,multi) {
         const draft = policy.draftFields(job.task,page,job.turbo);
         if (draft) {
           const fields = draft.values && controlSets.has(page) && policy.fieldGroup(draft.values,page,job.task,true);
-          if (!fields || job.voice || job.deep || job.image || job.retries)
-            return {observation,action:{action:"ask_user",text:draft.ask || "Which values should I use? For sample text, type a request with Think and Screenshot off."}};
+          if (!fields || job.voice || job.deep || job.retries)
+            return {observation,action:{action:"ask_user",text:draft.ask || "Which values should I use? For sample text, type a request with Think off."}};
           return {observation,action:beginFields(job,page,fields,true)};
         }
       }
@@ -854,15 +1190,35 @@ async function nextDecision(job,step,limit,multi) {
         await verifyResult(job,action,page,goal);
         return {observation,action};
       }
-      if (!nativePlayTried && (tryPlayer || (nativeButton && step === 0 && !job.retries && ["paused","ended"].includes(page.video)))) {
+      if (job.turbo && playback && nativePlayTried && !job.retries && !job.pendingAction &&
+          job.history.at(-1)?.action === "play" && page.video === "paused") {
+        const button = policy.routineControl({click:true,label:"Play"},page);
+        if (button?.control?.type === "button" && !button.control.href) {
+          policy.checkPlayerClick(button,goal,page);
+          return {observation,action:button};
+        }
+      }
+      if (!nativePlayTried && (tryPlayer || (job.watchURL && !step && !job.retries && ["paused","ended"].includes(page.video)) || (nativeButton && step === 0 && !job.retries && ["paused","ended"].includes(page.video)))) {
         return {observation,action:{action:"play",text:"Visible video",note:"Start the visible video"}};
       }
       if ((direct || (job.voice && !job.deep && !job.pendingAction && !currentStep)) &&
-          step && !job.retries && !job.effect?.sensitive) {
-        const local = !job.image && policy.directResult(goal,job.effect,page,retainedEdits.get(page),request);
+          step && !job.effect?.sensitive && (!job.retries ||
+            job.effect?.entry.action === "click" && job.effect.before.url !== page.url)) {
+        const local = policy.directResult(goal,job.effect,page,retainedEdits.get(page),request);
         if (local) {
           await verifyResult(job, local, page, goal, !!retainedEdits.get(page));
           return {observation,action:local};
+        }
+        // An exact button command can be verified when the very same
+        // button visibly changes its label, even without an ARIA toggle.
+        const click = viewClicks.get(page);
+        const label = click?.control.label;
+        if (job.effect?.trackButton && click?.from === job.effect.before.id && label &&
+            page.url === job.effect.before.url && !policy.hasEvidence(job.effect.before,label) &&
+            policy.hasEvidence(page,label,true) && !/\b(?:loading|waiting|error|retry|processing|pending|failed)\b/i.test(label)) {
+          const action = {action:"done",target:label,text:"Clicked " + job.effect.entry.target + "."};
+          const fresh = viewClicks.get(await verifyResult(job,action,page,goal));
+          if (fresh?.from === click.from && fresh.control.label === label) return {observation,action};
         }
         const toggle = policy.changedToggle(goal,job.effect,page,request);
         if (toggle) {
@@ -878,12 +1234,12 @@ async function nextDecision(job,step,limit,multi) {
           await checkSnapshot(job,page,true);
           return {observation,action:{action:"done",text:"Opened " + page.url}};
         }
-        if (step === 0) {
+        if (step === 0 && !(index === 0 && job.tabRequest?.url === destination)) {
           const action = policy.validateAction({action:"navigate",text:destination}, observation.snapshot);
           return {observation,action};
         }
       }
-      if (direct && !job.image && step === 0 && !job.retries && !page.blank) {
+      if (direct && step === 0 && (!job.retries || searches) && !page.blank) {
         const direction = request?.direction || policy.directScroll(goal);
         if ((direction === "top" && page.viewport?.scrollY === 0) || (direction === "bottom" && page.viewport?.atBottom)) {
           await checkSnapshot(job,page,true);
@@ -901,6 +1257,11 @@ async function nextDecision(job,step,limit,multi) {
           return {observation,action};
         }
         if (action) {
+          if (action.action === "ask_user" && request?.click) action.choice = request;
+          if (job.turbo && request?.click && !request.view && !request.item && action.control?.type === "button" &&
+              !action.control.href && !action.control.state && !policy.playbackGoal(goal,page)) action.trackButton = true;
+          if ((request?.expanded || request?.view || request?.item) && action.control?.state && !action.control.href)
+            action.awaitState = true;
           policy.checkPlayerClick(action,goal,page);
           return {observation,action};
         }
@@ -912,11 +1273,11 @@ async function nextDecision(job,step,limit,multi) {
         const action = policy.suggestedAction(suggestion.values,page,goal);
         if (action) return {observation,action};
       }
-      const canSuggest = job.mode === "act" && !job.deep && !job.image && !job.retries && !job.pendingAction &&
+      const canSuggest = job.mode === "act" && !job.deep && !observation.image && !job.retries && !job.pendingAction &&
         !job.effect?.sensitive && step < limit && !page.loading && !page.coding && !page.video &&
         !page.blank && !job.watchURL && controlSets.has(page) && page.controls?.length &&
         !page.url.startsWith("https://web.whatsapp.com/");
-      const batch = !!canSuggest && job.turbo && !job.reviewAll && !page.imageBlocked && !page.fictionalDraft && !planOnly &&
+      const batch = !!canSuggest && job.turbo && !job.voice && !job.reviewAll && !page.imageBlocked && !page.fictionalDraft && !planOnly &&
         (job.fields ? job.fields.more : page.controls.filter(c => !c.sensitive && !c.href && !c.readOnly &&
           (c.empty || c.type === "select-one" || (policy.toggleValue(c) !== undefined &&
             c.label && goal.toLowerCase().includes(c.label.toLowerCase())))).length > 1) &&
@@ -924,50 +1285,79 @@ async function nextDecision(job,step,limit,multi) {
       const groupFields = !!canSuggest && !page.fictionalDraft && !job.reviewAll && !job.voice && !step && !currentStep && !planOnly &&
         !page.imageBlocked && policy.groupRequest(job.task) && page.controls.filter(c => c.empty).length > 1;
       const nextGoal = canSuggest ? (planOnly ? true : currentStep && job.steps[index+1]) : undefined;
+      if (job.localOnly && !step && request?.label && !page.blank && !page.coding && searches < SEARCH_RETRIES &&
+          !page.controls.some(c=>policy.labelMatches(request,c.label))) {
+        searches++;
+        await seekControl(job,page,request.label,searches > 1);
+        await retryStep(job,{message:"Waiting for the requested control.",localRetry:true},"Look for the requested control.");
+        continue;
+      }
+      if (job.clarified && step && !job.pendingAction && !job.effect?.sensitive && job.effect?.entry.action === "click") {
+        const href = job.effect.href;
+        if (href && href === page.url && href !== job.effect.before.url) {
+          const action = {action:"done",target:href,text:"Opened " + job.effect.entry.target + "."};
+          await verifyResult(job,action,page,goal);
+          return {observation,action};
+        }
+      }
       if (job.localOnly) return {observation,action:{action:"ask_user",text:"I couldn’t verify that command locally. Check the page and the exact control label, or connect a model in Settings."}};
-      const compact = job.turbo && !job.fullPage && !job.retries && !job.pendingAction &&
-        !job.effect?.sensitive && !job.fields && step < limit && !page.loading && !page.coding && !page.video;
+      const routine = job.mode === "act" && !planOnly && policy.routineDecision(goal,page,
+        !!job.pendingAction || !!job.retries || !!job.watchURL || step >= limit);
+      const deep = job.deep && !routine;
+      const compact = state.turbo && job.mode === "act" && !deep && !job.fullPage && !job.retries &&
+        !job.pendingAction && !job.effect?.sensitive && !job.fields && step < limit && !page.coding;
       const modelPage = compact ? policy.focusPage(page,goal,job.history,job.effect?.before) : page;
-      state.calls++;
       const providerName = job.provider==="openrouter" ? "OpenRouter" : "Gemini";
       const progress =
         job.pendingAction ? "Checking whether the previous action succeeded…" :
         step >= limit ? "Checking the final page…" : currentStep ? `${stepLabel(job)} · ${currentStep.goal}` : planOnly ? "Planning your task…" : `Choosing action ${step+1} of ${limit}…`;
       update(`Waiting for ${providerName}…` + (job.mode==="act" ? " · " + progress : ""));
-      const controller = new AbortController();
-      const abort=()=>controller.abort();
-      job.controller.signal.addEventListener("abort",abort,{once:true});
-      const timer=setTimeout(abort,90000);
-      const previous = setPhase(job,"model");
-      const requestStart = job.timing.since;
-      let result;
       phase="request";
+      let result;
       try {
-        const answer=job.provider==="openrouter"?BrowsermateRouter.call:BrowsermateAI.call;
-        result=await answer(job.key, job.model, {...observation, snapshot:modelPage, compact, task:job.task, voice:job.voice, mode:job.mode, deep:job.deep, nextGoal, groupFields, batch,
+        result = await callModel(job,{...observation, snapshot:modelPage, compact, task:job.task, voice:job.voice, mode:job.mode, deep, nextGoal, groupFields, batch,
           history:job.history.slice(-6), planOnly, currentStep, nativePlayTried, allowPlay, completedSteps:currentStep?job.completed:undefined,
-          retry:job.retryReason, verifyOnly:step >= limit || !!job.pendingAction || !!job.fields?.complete && !job.fields.more, pendingAction:job.pendingAction}, controller.signal, text=>{
-          if (run===job && !controller.signal.aborted) {
-            const first=!state.answer;
-            if (first) state.status=`Answer streaming · first text in ${((performance.now()-job.started)/1000).toFixed(1)}s`;
-            state.answer+=text; publishChunk(job,first);
-          }
-        },job.allowPaid);
+          retry:job.retryReason, verifyOnly:step >= limit || !!job.pendingAction || !!job.fields?.complete && !job.fields.more, pendingAction:job.pendingAction});
       } finally {
-        setPhase(job,previous);
-        const ms = job.timing.since-requestStart;
-        const setup = result?.setupMs;
-        job.timing.requests.push({ms,setup:Number.isFinite(setup) && setup >= 0 && setup <= ms + 1 ? setup : undefined});
-        clearTimeout(timer);
-        job.controller.signal.removeEventListener("abort",abort);
+        observation.image = null;
       }
-      check(job);
-      state.tokens+=result.usage?.totalTokenCount || 0;
       if (job.mode==="answer") return {result};
       phase="validate";
       if (policy.needsFullPage(result.action,modelPage)) {
         job.fullPage = true;
         log("Checking the full page for missing context.");
+        continue;
+      }
+      const proposal = result.action;
+      const unknownID = ["click","type","select"].includes(proposal?.action) &&
+        !page.controls.some(c=>c.id===String(proposal.target));
+      const missing = policy.missingTarget(proposal) || unknownID;
+      if (missing && !planOnly && step < limit && !page.blank && !job.pendingAction &&
+          !job.fields && !job.effect?.sensitive && !job.watchURL) {
+        const visual = proposal.target === "visual";
+        if (searches < SEARCH_RETRIES) {
+          searches++;
+          job.fullPage = true;
+          const name = request?.label || (proposal.target === "missing" ? proposal.text : "");
+          const moved = !visual && await seekControl(job,page,name,searches > 1);
+          const reason = moved ? "Scrolled to look for the target." : "Waiting for the target to appear.";
+          await retryStep(job,{message:reason,localRetry:true},
+            reason + " Check all current controls and text. Do not repeat completed actions. Use failed with target=missing if still absent.");
+          continue;
+        }
+        const blocked = reason => ({observation,action:missingHelp(job,goal,reason)});
+        if (job.screenshotOffered) return blocked("I still couldn’t locate the target. I won’t request another screenshot.");
+        if (page.imageBlocked || page.controls.some(c=>c.sensitive)) return blocked("A sensitive field is visible, so I can’t share this view.");
+        if (job.provider !== "gemini" && !job.model.image)
+          return blocked("The selected model only accepts text. I couldn’t locate the target after four retries.");
+        await checkSnapshot(job,page,true);
+        job.screenshotOffered = true;
+        const allowed = await approve(job,{action:"screenshot",text:new URL(page.url).hostname,
+          note:"I couldn’t find the target after four text retries. Share one screenshot of the visible page with " +
+            providerName + "? It may include private information. Browsermate won’t save or resend it."});
+        if (!allowed) return blocked("Screenshot declined. I couldn’t locate the target using page text and controls. No image was shared.");
+        screenshotFor = page;
+        job.retryReason = "Use this single screenshot with the current text and controls. Never repeat a completed action.";
         continue;
       }
       if (modelPage.partial && result.action?.next?.some?.(item => !modelPage.controls.some(c=>c.id===item?.target)))
@@ -977,7 +1367,7 @@ async function nextDecision(job,step,limit,multi) {
       if (job.pendingAction && !["verified","done","ask_user"].includes(result.action?.action))
         throw new Error(EFFECT_PENDING);
       const action=policy.validateAction(result.action,observation.snapshot,!!job.pendingAction);
-      if (policy.missingValue(action,job.task))
+      if (policy.missingValue(action,taskValues(job)))
         return {observation,action:{action:"ask_user",text:"Please enter the value for " + action.control.label + " directly on the page."}};
       if (["failed","ask_user"].includes(action.action) && /\b(?:password|passcode|otp|verification code|one.time (?:password|code)|card number|security code)\b/i.test(action.text))
         return {observation,action:{action:"ask_user",text:"Enter the private details directly on the website. Keep passwords and verification codes out of this chat."}};
@@ -1048,8 +1438,15 @@ async function nextDecision(job,step,limit,multi) {
       }
       if (nextGoal && (plan || (action.action === "done" && unchangedPage(page,verified)))) {
         const next = plan?.[0] || nextGoal;
-        if (policy.suggestedAction(result.action.next,page,next))
-          job.suggestion = {page,goal:next,values:result.action.next};
+        const proposed = policy.suggestedAction(result.action.next,page,next);
+        if (proposed) {
+          const requests = plan && job.turbo && !job.reviewAll && !action.confirm &&
+            proposed.action === "click" && policy.navigationPlan(job.task,plan);
+          if (requests) {
+            if (policy.plannedControl(requests[0],page)?.target === proposed.target)
+              job.route = {page,requests,first:proposed.target};
+          } else job.suggestion = {page,goal:next,values:result.action.next};
+        }
       }
       job.fields=undefined;
       job.retryReason=undefined;
@@ -1097,24 +1494,47 @@ async function processJob(job) {
       job.timing.local++;
       job.history.push({action:"switch_tab",result:"Switched to the requested tab."});
     }
+    if (job.command?.kind === "clarify") {
+      job.completed = [];
+      job.retries = 0;
+      const reply = await askForReply(job,"Who should I message on WhatsApp? Reply with one contact and the exact message, like Alex: See you at 6.");
+      const command = reply && policy.browserRequest("act","WhatsApp " + reply);
+      if (command?.kind === "whatsapp") job.command = command;
+    }
     if (job.command) {
       await timed(job,"action",() => BrowsermateCommands.run(job,chrome.tabs));
       if (state.status.startsWith("Finished")) job.timing.local++;
       return;
     }
-    const multi = job.mode === "act" && policy.needsPlan(job.task);
-    job.steps = job.mode === "act" && !job.deep ?
+    const youtube = job.youtube;
+    const multi = job.mode === "act" && !youtube && policy.needsPlan(job.task);
+    job.steps = job.mode === "act" && !youtube && (!job.deep || job.turbo && (job.quick || job.leading)) ?
       (job.turbo ? policy.turboGoals(job.task) : policy.explicitGoals(job.task)) || [] : [];
     job.explicit = job.steps.length > 0;
     job.goalStart = job.history.length;
     job.completed = [];
     job.retries = 0;
-    const youtube = job.mode === "act" && !job.reviewAll && !multi && !job.explicit ? policy.youtubePlayRequest(job.task) : null;
     if (youtube && !(job.blank && youtube.kind === "current")) {
-      const result = await timed(job,"action",() => youtubeTask(job,youtube));
+      let selection = youtube;
+      let result;
+      for (;;) {
+        result = await timed(job,"action",() => youtubeTask(job,selection));
+        if (selection.kind !== "needs-title" && !result?.clarify) break;
+        const title = await askForReply(job,result?.clarify || result);
+        if (!title) { result = result?.clarify || result; break; }
+        // Treat the entire reply as a literal title, never as a tab command.
+        if (title.length>250 || /[\r\n]/.test(title)) {
+          result = "Choose a shorter YouTube title.";
+          break;
+        }
+        const url = new URL("https://www.youtube.com/results");
+        url.searchParams.set("search_query",title);
+        selection = {kind:"search",query:title,url:url.href};
+        job.tabRequest = undefined;
+      }
       check(job);
       if (result) {
-        if (result.answer) job.timing.local++;
+        if (result.answer && !state.calls) job.timing.local++;
         state.answer = result.answer || result;
         state.taskNotice = "";
         state.status = result.answer ? "Playing video" : "Waiting for your input";
@@ -1128,6 +1548,7 @@ async function processJob(job) {
     const observed = new Set();
     let progress = false;
     const consequential = new Map();
+    const dispatchedGoals = new Map();
     while (step <= limit) {
       check(job);
       if (step === limit && (!extended || (progress && limit < 24))) {
@@ -1142,7 +1563,17 @@ async function processJob(job) {
       check(job);
       if (state.calls === callsBefore && action?.action !== "ask_user") job.timing.local++;
       job.fullPage = false;
-      if (job.mode === "answer") { state.answer = result.text; break; }
+      if (job.mode === "answer") {
+        clearTimeout(job.streamTimer);
+        job.streamTimer = null;
+        state.answer = result.text;
+        if (/[?？]\s*$/.test(result.text) && await askForReply(job,result.text,job.lastPage)) {
+          // The original Ask screenshot checkbox applied to one message.
+          job.image = false;
+          continue;
+        }
+        break;
+      }
       if (observation.snapshot.coding && !extended) limit = Math.max(limit,16);
       if (plan) {
         job.steps = plan;
@@ -1151,6 +1582,17 @@ async function processJob(job) {
         continue;
       }
       if (action.action === "ask_user") {
+        const reply = !action.terminal && (!job.localOnly || action.choice || /[?？]/.test(action.text)) &&
+          await askForReply(job,action.text,observation.snapshot);
+        if (reply) {
+          if (action.choice) {
+            const position = /^(?:the )?(first|second|third|fourth|fifth|[1-9]\d?)(?: one)?[.!]?$/i.exec(reply)?.[1].toLowerCase();
+            const matches = observation.snapshot.controls.filter(c=>policy.labelMatches(action.choice,c.label));
+            if (position) job.replyChoice = {request:action.choice,labels:JSON.stringify(matches),
+              position:/^\d/.test(position) ? Number(position)-1 : ["first","second","third","fourth","fifth"].indexOf(position.toLowerCase())};
+          }
+          continue;
+        }
         state.answer = action.text || "Please clarify what to do next.";
         state.status = "Waiting for your input";
         return;
@@ -1173,6 +1615,7 @@ async function processJob(job) {
           // Each goal starts with its own action budget. The record of
           // consequential actions spans the entire task.
           job.goalStart = job.history.length;
+          job.clarified = false;
           job.nativePlayURL = undefined;
           job.effect = undefined;
           job.retryReason = undefined;
@@ -1187,7 +1630,20 @@ async function processJob(job) {
         break;
       }
       const page = observation.snapshot;
-      const issue = policy.inputIssue(action,job.task,page);
+      if (action.action === "wait" && job.unchangedWait && job.waitingPage && sameView(job.waitingPage,page)) {
+        state.answer = "The page hasn’t changed. Check for a prompt or a loading problem and try again.";
+        state.status = "Waiting for your input";
+        return;
+      }
+      job.waitingPage = action.action === "wait" ? page : undefined;
+      const issue = policy.inputIssue(action,taskValues(job),page);
+      if (issue?.endsWith("?") && !page.fictionalDraft) {
+        const value = await askForReply(job,issue,page);
+        if (value) {
+          job.replyField = {label:action.control.label,kind:action.action,value};
+          continue;
+        }
+      }
       if (issue || page.fictionalDraft && action.action === "click") {
         state.answer = issue || "Review the fictional draft and submit it yourself on the website.";
         state.status = "Waiting for your input";
@@ -1200,10 +1656,30 @@ async function processJob(job) {
       const sensitive = policy.requiresConfirmation(action, false);
       const entry = {action:action.action, target:action.control?.label || "", text:action.text};
       if (job.steps.length) entry.step = job.completed.length + 1;
-      const effect = {entry, before:page, sensitive};
+      const effect = {entry, before:page, sensitive, href:action.control?.href, trackButton:action.trackButton};
       if (consequential.has(target) || (sensitive && lastAction === signature)) {
         await verifyEffect(job, consequential.get(target) || job.effect || effect);
         continue;
+      }
+      // A plan or a stale model reply can propose an already verified
+      // action in a later goal, even after a reload changes the control ID.
+      const prior = dispatchedGoals.get(target);
+      if ((job.quick || job.leading) && job.turbo && prior === job.completed.length && job.effect?.entry.action === "click" &&
+          action.action === "click" && job.effect.entry.target === entry.target) {
+        await verifyEffect(job,job.effect);
+        continue;
+      }
+      if (prior !== undefined && prior < job.completed.length) {
+        const goal = job.steps[job.completed.length];
+        const request = job.explicit && policy.stepRequest(goal,job.steps[job.completed.length-1]);
+        const requestedAgain = request?.destination === action.text && action.action === "navigate" ||
+          request?.label && action.control && policy.labelMatches(request,action.control.label);
+        if (!requestedAgain) {
+          job.fields = job.route = undefined;
+          await retryStep(job,completionError("That action already ran in a completed step."),
+            "Use the completed results. Continue only the unfinished goal without repeating an earlier action.");
+          continue;
+        }
       }
       if (signature === lastAction && repetitions >= 2 && action.action !== "wait") {
         await retryStep(job, new Error("The page did not change after two attempts."),
@@ -1269,6 +1745,8 @@ async function processJob(job) {
         continue;
       }
       if (sensitive) consequential.set(target,effect);
+      if (["click","type","select","navigate"].includes(action.action))
+        dispatchedGoals.set(target,job.completed.length);
       if (action.action !== "wait") {
         const view = JSON.stringify([page.url, page.text, page.viewport?.scrollY, page.coding?.visibleCode,
           page.controls?.map(item => item.state || item.label)]);
@@ -1312,17 +1790,19 @@ async function processJob(job) {
     if (run === job) {
       reportTiming(job);
       if (job.mode === "act" && !state.error && state.status === "Waiting for your input") {
-        state.taskHelp = {title:"I need your help",reason:state.answer,edit:!job.pendingAction};
+        state.taskHelp = {title:"I need your help",reason:state.answer,
+          edit:!job.pendingAction && (!job.screenshotOffered || !!job.remaining || !job.history.length),
+          remaining:job.remaining};
       }
       if (!state.error && state.answer) {
-        state.chats = [...state.chats, {id: job.id, mode: job.mode, question: job.task, answer: state.answer.slice(0, 24000)}].slice(-20);
+        state.chats = [...state.chats, {id: job.id, mode: job.mode, question: state.question, answer: state.answer.slice(0, 24000)}].slice(-20);
       }
       run = null; state.running = false; state.pending = null; publish();
     }
   }
 }
 chrome.tabs.onActivated.addListener(info => { if (run && !run.closingActive && !run.duplicating && info.windowId === run.windowId && info.tabId !== run.tabId) stop("Stopped because you switched tabs."); });
-chrome.tabs.onRemoved.addListener(id => { if (run?.tabId === id && !run.closingActive) stop("The controlled tab was closed."); });
+chrome.tabs.onRemoved.addListener(id => { if (clarification?.job.tabId === id || run?.tabId === id && !run.closingActive) stop("The controlled tab was closed."); });
 function handleMessage(message,sender) {
   // Only our extension UI can issue commands. Webpages and content scripts cannot.
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("sidebar.html") || message.event) return;
@@ -1333,6 +1813,10 @@ function handleMessage(message,sender) {
     });
     await restoring;
     if (message.type === "getState") return {state};
+    if (message.type === "replyTask") return await replyToTask(message);
+    // Never resume using a credential or setting the user replaced.
+    if (clarification && ["settings","setProvider","chatgpt","routerSave","routerSignOut","routerSignIn",
+        "setAutoApprove","setTurbo","clearChats"].includes(message.type)) discardQuestion();
     if (message.type === "setTurbo") {
       if (run || starting) throw new Error("Finish or stop the current task before changing Turbo mode.");
       const turbo = message.enabled === true;
@@ -1358,6 +1842,7 @@ function handleMessage(message,sender) {
     }
     if (message.type === "dismissTaskHelp") {
       if (!run && state.taskHelp && message.turnId === state.turnId) {
+        discardQuestion();
         state.taskHelp = null;
         state.taskNotice = "";
         publish();
@@ -1367,7 +1852,7 @@ function handleMessage(message,sender) {
     if (message.type === "clearChats") {
       if (run || starting) throw new Error("Stop the current task before clearing history.");
       state.taskHelp = null;
-      state.chats = []; state.turnId = null; state.taskNotice = ""; state.question = ""; state.answer = ""; state.log = []; state.tokens = 0; state.calls = 0;
+      state.replies = []; state.chats = []; state.turnId = null; state.taskNotice = ""; state.question = ""; state.answer = ""; state.log = []; state.tokens = 0; state.calls = 0;
       publish(); return {ok: true, state};
     }
     if (message.type === "setProvider") {
@@ -1426,7 +1911,7 @@ function handleMessage(message,sender) {
       if (run || starting || routerAttempt) throw new Error("Stop the current operation before changing models.");
       if (!state.enabled) throw new Error(PAUSED);
       const selected = routerModels.find(item => item.id === message.model);
-      BrowsermateRouter.validateModel(selected, {mode:message.mode === "act" ? "act" : "answer",image:message.image === true});
+      BrowsermateRouter.validateModel(selected, {mode:message.mode === "act" ? "act" : "answer",image:message.mode !== "act" && message.image === true});
       state.routerModel = selected.id; state.routerPaid = false;
       await chrome.storage.local.set({routerModel:state.routerModel});
       update(`OpenRouter model selected: ${selected.name}`);
@@ -1466,7 +1951,8 @@ function handleMessage(message,sender) {
     rememberError(error, message.type);
     if (!run) {
       if (!starting && message.type === "start" && message.mode === "act" && typeof message.task === "string" && message.task.trim()) {
-        Object.assign(state, {turnId:++nextId, question:message.task.trim().slice(0,12000), answer:"", taskNotice:"",
+        discardQuestion();
+        Object.assign(state, {turnId:++nextId, replies:[], question:message.task.trim().slice(0,12000), answer:"", taskNotice:"",
           calls:0, tokens:0, log:[], taskHelp:{title:"I couldn’t start this task",reason:error.message,edit:true}});
       }
       state.error = true;

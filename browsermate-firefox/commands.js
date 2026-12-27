@@ -53,6 +53,7 @@ globalThis.BrowsermateCommands = (() => {
     if (current.windowId !== job.windowId || current.url !== target.url || current.pendingUrl !== target.pendingUrl)
       throw new Error("The chosen tab changed. Review the tab before continuing.");
     await selectedTab(job);
+    job.onAction?.();
     if (kind === "close") {
       if (list.length === 1) {
         await tabs.create({windowId:job.windowId, active:false});
@@ -97,6 +98,7 @@ globalThis.BrowsermateCommands = (() => {
     if (matches.length > 1) throw new Error("Select the WhatsApp Web tab you want to use and try again.");
     if (job.reviewAll) await approve(job,{action:"Open WhatsApp Web",text:whatsappURL});
     await selectedTab(job);
+    job.onAction?.();
     if (job.tabRequest) {
       await tabs.update(job.tabId,{url:whatsappURL});
     } else {
@@ -219,6 +221,7 @@ globalThis.BrowsermateCommands = (() => {
       const tab = await selectedTab(job);
       if (!isWhatsApp(tab.url) || tab.pendingUrl) throw new Error(issues.wrongSite);
       const args = [op,name,text,token];
+      if (["search","open","compose","send"].includes(op)) job.onAction?.();
       let result;
       if (tabs.executeScript) {
         const code = "(" + whatsappPage.toString() + ")(..." + JSON.stringify(args) + ")";

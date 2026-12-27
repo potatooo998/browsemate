@@ -2,7 +2,7 @@
 const sessionFields = ["chats","question","answer","turnId","calls","tokens","log","lastError","taskNotice","taskHelp"];
 let fallbackKeys = {}, heartbeat;
 function syncSession() {
-  if (state.running || state.routerBusy || catalogRequest) {
+  if (state.running || state.taskHelp?.replyId || state.routerBusy || catalogRequest) {
     // Keep the active task alive during inference and user review, never when idle.
     heartbeat ??= setInterval(()=>chrome.runtime.getPlatformInfo(), 20000);
   } else {
@@ -11,6 +11,12 @@ function syncSession() {
   }
   if (!state.running) {
     const conversation = Object.fromEntries(sessionFields.map(name=>[name,state[name] ?? null]));
+    // A restarted worker cannot resume a suspended promise. Retain the
+    // question for context, without offering a dead Reply button.
+    if (conversation.taskHelp?.replyId) {
+      const {title,reason,edit} = conversation.taskHelp;
+      conversation.taskHelp = {title,reason,edit,next:"Browsermate restarted. Check the page before starting again."};
+    }
     chrome.storage.session.set({conversation,cooldowns:BrowsermateRouter.cooldowns()}).catch(()=>{});
   }
 }

@@ -1,0 +1,5 @@
+*.pdf binary
+*.png binary
+*.zip binary
+*.bin binary
+*.wasm binary

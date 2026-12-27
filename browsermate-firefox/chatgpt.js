@@ -74,8 +74,13 @@ globalThis.BrowsermateGPT = (() => {
     const schema = body.generationConfig.responseSchema;
     let reply;
     try {
-      reply = await request({op:"turn", model:model.id, high:!!input.deep && model.high,
-        low:input.mode === "act" && !input.deep && !input.snapshot?.coding && model.low === true,
+      // Page size, retries and video controls must not change reasoning effort.
+      const high = !!input.deep && model.high === true;
+      const routine = input.mode === "act" && !input.deep && !input.snapshot?.coding;
+      const low = routine && model.low === true;
+      const routineEffort = routine ? model.routineEffort : undefined;
+      input.onEffort?.(high ? "high" : routineEffort || (low ? "low" : "default"));
+      reply = await request({op:"turn", model:model.id, high, low, routineEffort,
         fast:input.mode === "act" && input.fast === true && model.fast === true,
         nextAction:!!schema?.properties.next, maxNext:schema?.properties.next?.maxItems,
         reuse:!!session, timing:input.mode === "act",

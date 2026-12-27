@@ -1,0 +1,25 @@
+# Local credentials and provider configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+auth.json
+credentials.json
+secrets.json
+
+# Local browser profiles and test output
+.browser-profile/
+playwright-report/
+test-results/
+coverage/
+*.log
+
+# Dependencies and Python caches
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Desktop metadata
+.DS_Store

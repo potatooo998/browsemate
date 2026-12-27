@@ -18,13 +18,13 @@
     <label for="turbo">Turbo mode
       <input type="checkbox" role="switch" id="turbo" aria-describedby="turbo-hint" checked disabled>
     </label>
-    <p class="hint" id="turbo-hint">Run routine commands locally and group up to six low-risk actions per AI request. Approval settings still apply.</p>
+    <p class="hint" id="turbo-hint">Run clear typed and voice commands locally. Think uses deeper reasoning for complex decisions. Approval settings still apply.</p>
   </div>
   <div class="task-approvals">
     <label for="auto-approve">Auto-approve all task actions
       <input type="checkbox" role="switch" id="auto-approve" aria-describedby="approval-hint" disabled>
     </label>
-    <p class="hint" id="approval-hint">Browsermate will act without asking, including playing videos, clicking buttons, submitting forms, making purchases and deleting items.</p>
+    <p class="hint" id="approval-hint">Browsermate will act without asking, including playing videos, clicking buttons, submitting forms, making purchases and deleting items. Sharing a screenshot always needs separate approval.</p>
   </div>
   <section class="task-approvals">
     <label>Voice assistant<input type="checkbox" role="switch" id="voice-enabled" disabled></label>
@@ -107,6 +107,7 @@
 </section>
 <section id="result" hidden>
   <p id="question-echo"></p>
+  <div id="task-replies" hidden></div>
   <div id="answer" aria-live="polite"></div>
   <p id="task-notice" role="status" hidden></p>
   <section id="task-help" aria-labelledby="help-title" hidden>
@@ -114,6 +115,14 @@
       <h2 id="help-title"></h2>
       <p id="help-reason"></p>
       <p id="help-next"></p>
+    </div>
+    <div id="reply-box" hidden>
+      <label class="sr-only" for="task-reply">Your reply</label>
+      <textarea id="task-reply" rows="2" maxlength="2000" aria-describedby="help-reason reply-hint" placeholder="Type your answer…" autocomplete="off"></textarea>
+      <div class="row">
+        <span id="reply-hint">Keep passwords and codes on the website.</span>
+        <button type="button" id="send-reply" class="primary" disabled>Reply</button>
+      </div>
     </div>
     <div class="row">
       <button type="button" id="edit-task" class="small primary">Edit task</button>

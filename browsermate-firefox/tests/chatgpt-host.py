@@ -148,6 +148,22 @@ class HostTest(unittest.TestCase):
                                      dict(model="gpt-hidden",hidden=True),dict(model="other")]}
         self.assertEqual([(m["id"], m["low"]) for m in host["models"](s)],[("gpt-test", True)])
 
+    def test_routine_effort_is_limited_to_advertised_options(self):
+        for levels, expected in [([],None), (["medium"],None), (["low","high"],"low"),
+                                 (["low","minimal"],"minimal"), (["minimal","none","low"],"none")]:
+            s = Mock()
+            s.call.return_value = {"data":[dict(model="gpt-test",displayName="GPT",
+                supportedReasoningEfforts=[{"reasoningEffort":r} for r in levels])]}
+            effort = host["models"](s)[0]["routineEffort"]
+            self.assertEqual(effort, expected)
+            thread = dict(id="1", ephemeral=True, modelProvider="openai", model="gpt-test")
+            s.call.side_effect = [{"isolatedDynamicTools":True,"thread":thread},{"turn":{"id":"2"}}]
+            s.event.side_effect = [
+                ("item/completed",{"turnId":"2","item":{"type":"agentMessage","text":"Done"}}),
+                ("turn/completed",{"turn":{"id":"2","status":"completed"}})]
+            host["run_turn"](s,dict(request,routineEffort=effort,low="low" in levels))
+            self.assertEqual(s.call.call_args.args[1].get("effort"), expected)
+
     def test_fast_only_for_advertised_priority(self):
         s = Mock()
         s.call.return_value = {"data":[dict(model="gpt-6.3-astra",displayName="Astra",serviceTiers=[{"id":"priority"}]),

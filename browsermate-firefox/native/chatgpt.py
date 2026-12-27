@@ -122,7 +122,8 @@ def models(server):
             fast = any(tier.get("id") == "priority" for tier in model.get("serviceTiers", []))
             output.append(dict(id=name, name=model["displayName"], default=model.get("isDefault", False),
                                image="image" in model.get("inputModalities", []), high="high" in efforts,
-                               low="low" in efforts, fast=fast, nextAction=True))
+                               low="low" in efforts, fast=fast, nextAction=True,
+                               routineEffort=next((level for level in ("none", "minimal", "low") if level in efforts), None)))
         cursor = page.get("nextCursor")
         if not cursor:
             break
@@ -164,6 +165,8 @@ def run_turn(server, request):
         params["input"].append(dict(type="image", url=request["image"]))
     if request.get("high"):
         params["effort"] = "high"
+    elif request.get("actions") and request.get("routineEffort") in ("none", "minimal", "low"):
+        params["effort"] = request["routineEffort"]
     elif request.get("low") and request.get("actions"):
         params["effort"] = "low"
     if request.get("actions"):
@@ -216,7 +219,7 @@ def run_turn(server, request):
 def handle(server, request, initialize=True):
     op = request["op"]
     if initialize:
-        server.call("initialize", dict(clientInfo=dict(name="browsermate", title="Browsermate", version="0.1.39"),
+        server.call("initialize", dict(clientInfo=dict(name="browsermate", title="Browsermate", version="0.1.40"),
                                        capabilities={"experimentalApi":True}))
         server.write({"method":"initialized"})
     if op == "logout":

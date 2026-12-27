@@ -59,6 +59,20 @@ let context;
     const input=JSON.parse(body.messages[1].content[0].text);
     self.sawImage=body.messages[1].content.some(c=>c.image_url?.url.startsWith("data:image/jpeg;base64,"));
     if(body.stream) return new Response('data: '+JSON.stringify({choices:[{delta:{content:"Seen "+input.page.title},finish_reason:"stop"}]})+'\n\ndata: [DONE]\n\n');
+    if(input.userInstruction==="Identify the unlabeled icon") {
+      self.visualCalls??=[];
+      self.visualCalls.push(self.sawImage);
+      const action={action:"failed",target:"visual",text:"The icon is unlabeled",note:"",confirm:false};
+      if(self.sawImage)Object.assign(action,{action:"done",target:"Local page",text:"The icon is a circle."});
+      return Response.json({choices:[{message:{content:JSON.stringify(action)},finish_reason:"stop"}]});
+    }
+    if(input.userInstruction==="Inspect my selection") {
+      const replies=input.userReplies || [];
+      const action={action:"ask_user",text:"Which category?",target:"",confirm:false,note:""};
+      if (replies[0]?.answer==="Books") action.text="Which format?";
+      if (replies[1]?.answer==="Short") Object.assign(action,{action:"done",target:"Example",text:"Selection verified."});
+      return Response.json({choices:[{message:{content:JSON.stringify(action)},finish_reason:"stop"}]});
+    }
     if(input.userInstruction==="Test retries") {
       self.failures=(self.failures||0)+1;
       return Response.json({error:{code:500,message:"Temporary service error "+self.failures}},{status:500,headers:{"Retry-After":"0"}});
@@ -135,6 +149,8 @@ let context;
  await ui.waitForSelector("#approval");
  await ui.evaluate(()=>document.querySelector("#approve").click());
  await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="Verified");
+ assert.equal(await worker.evaluate(()=>self.sawImage),false);
+ assert.equal(await ui.isVisible('label:has(#image)'),false);
  assert.equal(await site.locator("button").textContent(),"Done");
  console.log("Action review and verification passed");
  await ui.reload();
@@ -157,14 +173,67 @@ let context;
  await site.bringToFront();
  await ui.evaluate(()=>{document.querySelector("#task").value="Press the button again";document.querySelector("#start").click()});
  await ui.waitForFunction(()=>document.querySelector("#question-echo").textContent==="Press the button again" && document.querySelector("#answer").textContent==="Verified");
+ assert.equal(await worker.evaluate(()=>self.sawImage),false);
+ assert.equal(await ui.isVisible('label:has(#image)'),false);
  assert.equal(await site.locator("button").textContent(),"Done");
  assert.equal(await ui.isVisible("#approval"),false);
  console.log("Automatic approval verified for a model-flagged Submit button");
+ await site.evaluate(()=>document.body.insertAdjacentHTML("beforeend",'<svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'));
+ for (const consent of [false,true]) {
+   await worker.evaluate(()=>{self.visualCalls=[];});
+   await ui.evaluate(()=>{document.querySelector("#task").value="Identify the unlabeled icon";document.querySelector("#start").click()});
+   await ui.waitForSelector("#approval");
+   assert.equal(await ui.locator("#approve").textContent(),"Share once");
+   assert.deepEqual(await worker.evaluate(()=>self.visualCalls),[false,false,false,false,false]);
+   await ui.evaluate(allow=>document.querySelector(allow?"#approve":"#decline").click(),consent);
+   await ui.waitForFunction(()=>document.querySelector("#approval").hidden);
+   if (consent) {
+     await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="The icon is a circle.");
+     assert.deepEqual(await worker.evaluate(()=>self.visualCalls),[false,false,false,false,false,true]);
+   } else {
+     await ui.waitForSelector("#task-help");
+     assert.match(await ui.locator("#help-reason").innerText(),/Screenshot declined/);
+     assert.deepEqual(await worker.evaluate(()=>self.visualCalls),[false,false,false,false,false]);
+   }
+   assert.doesNotMatch(JSON.stringify((await send("getState")).state),/data:image/);
+ }
+ console.log("OpenRouter screenshot consent, refusal and single sharing after four retries passed");
  await ui.evaluate(()=>{document.querySelector("#act-mode").click();document.querySelector("#task").value="Read then explain";document.querySelector("#start").click()});
  await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="Explanation");
  assert.deepEqual(await worker.evaluate(()=>self.goals),[0,1,2,2]);
  assert.equal((await send("getState")).state.calls,4);
  console.log("Two-step plan and one retry of second step verified");
+ await ui.evaluate(()=>{document.querySelector("#task").value="Inspect my selection";document.querySelector("#start").click()});
+ await ui.waitForSelector("#task-reply");
+ await ui.waitForFunction(()=>!document.querySelector("#task-reply").disabled);
+ const initial=(await send("getState")).state;
+ assert.equal(await ui.isDisabled("#send-reply"),true);
+ assert.equal(await ui.locator("#help-reason").innerText(),"Which category?");
+ await ui.screenshot({path:"/tmp/bm42/reply.png"});
+ await ui.evaluate(()=>{
+   document.querySelector("#task").value="Keep this draft";
+   const field=document.querySelector("#task-reply");
+   field.value="Books";field.dispatchEvent(new Event("input"));
+   field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter"}));
+ });
+ await ui.waitForFunction(()=>document.querySelector("#help-reason").textContent==="Which format?");
+ assert.equal(await ui.inputValue("#task-reply"),"");
+ assert.equal(await ui.inputValue("#task"),"Keep this draft");
+ await ui.evaluate(()=>{
+   const field=document.querySelector("#task-reply");
+   field.value="Short";field.dispatchEvent(new Event("input"));
+   document.querySelector("#send-reply").click();
+ });
+ await ui.waitForFunction(()=>document.querySelector("#answer").textContent==="Selection verified.");
+ assert.equal(await ui.inputValue("#task"),"Keep this draft");
+ assert.equal(await ui.locator("#question-echo").innerText(),"Inspect my selection");
+ assert.equal(await ui.isVisible("#reply-box"),false);
+ assert.match(await ui.locator("#task-replies").innerText(),/Books/);
+ const resumed=(await send("getState")).state;
+ assert.equal(resumed.turnId,initial.turnId);
+ assert.equal(resumed.calls,3);
+ assert.ok((await send("replyTask",{id:initial.taskHelp.replyId,text:"Stale"})).error);
+ console.log("Two follow-up replies, Enter, draft preservation and stale reply rejection verified");
  await ui.evaluate(()=>{
    const notice=document.getElementById("task-notice");
    window.notices=[];
@@ -262,6 +331,51 @@ let context;
  assert.deepEqual(buttons,[[["Continue","button"],["Next","submit"],["Expand","menuitem"]],"Expand expanded=true"]);
  console.log("Icon, named menu control, disabled fieldset and real form submission detection verified");
  await site.evaluate(()=>{
+   document.body.innerHTML='<label>Language<span hidden>Hidden</span><select><option>French</option>'+
+     '<option value="en">English</option></select></label>';
+ });
+ const chosen=await worker.evaluate(async()=>{
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   const page=await readPage(tab.id);
+   const action=BrowsermatePolicy.routineControl(BrowsermatePolicy.routine("Choose English from Language"),page);
+   if(action) await performAction(tab.id,{...action,turbo:true},page);
+   return [page.controls[0].label,action?.text,(await readPage(tab.id)).controls[0].editMatches];
+ });
+ assert.deepEqual(chosen,["Language","en",true]);
+ console.log("Nested select caption and selected value verified");
+ await site.evaluate(()=>{
+   document.body.innerHTML='<div id="host"></div>';
+   const outer=document.getElementById("host").attachShadow({mode:"open"});
+   outer.innerHTML='<div id="nested"></div>';
+   const root=outer.firstChild.attachShadow({mode:"open"});
+   root.innerHTML='<div role="dialog" aria-labelledby="title"><h2 id="title">Preferences</h2>'+
+     '<label>Verification code<input value="private-value"></label>'+
+     '<label>Language<select><option>French</option><option selected>English</option></select></label>'+
+     '<div role="listbox" style="height:80px;overflow:auto"><div style="height:2200px">Options</div>'+
+     '<span id="caption">Details</span><button role="option" aria-selected="false" aria-labelledby="caption">+</button></div>'+
+     '<p role="status" hidden><span>Order</span><strong>accepted</strong></p></div>';
+   root.querySelector("button").onclick=e=>{e.target.setAttribute("aria-selected","true");root.querySelector("p").hidden=false;};
+ });
+ const shadow=await worker.evaluate(async()=>{
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   const before=await readPage(tab.id);
+   const moved=await callPage(tab.id,"seek",before.id,"Details",false);
+   const page=await readPage(tab.id);
+   const action=BrowsermatePolicy.routineControl(BrowsermatePolicy.routine("Click Details"),page);
+   await performAction(tab.id,{...action,turbo:true},page);
+   const after=await readPage(tab.id);
+   return {before,moved,after};
+ });
+ assert.equal(shadow.before.controls.length,2);
+ assert.ok(shadow.before.imageBlocked && shadow.before.controls[0].sensitive);
+ assert.doesNotMatch(JSON.stringify(shadow),/private-value/);
+ assert.deepEqual(shadow.before.controls[1].selected,["English"]);
+ assert.ok(shadow.before.regions.some(r=>r.role==="dialog" && r.label==="Preferences"));
+ assert.ok(shadow.moved);
+ assert.equal(shadow.after.controls[2].state,"Details selected=true");
+ assert.match(shadow.after.text,/Order accepted/);
+ console.log("Nested shadow controls, private inputs, labelled dialog, scrolling and split confirmation verified");
+ await site.evaluate(()=>{
    document.body.innerHTML='<input aria-label="Title"><textarea aria-label="Description"></textarea>';
  });
  const guarded=await worker.evaluate(async()=>{
@@ -321,7 +435,7 @@ let context;
    console.error(await worker.evaluate(async()=>[self.observations,state.status,state.log,await chrome.tabs.query({active:true})]));
    throw error;
  });
- assert.deepEqual(await worker.evaluate(()=>self.observations),[[true,"",1,"",false],[false,destination,2,"Open",true],[false,destination,2,"Opened interactive",true]]);
+ assert.deepEqual(await worker.evaluate(()=>self.observations),[[true,"",1,"",false],[false,destination,1,"Open",true],[false,destination,1,"Opened interactive",true]]);
  assert.equal(await ui.evaluate(async id=>(await chrome.tabs.get(id)).status,fresh.id),"loading");
  await ui.evaluate(id=>chrome.tabs.remove(id),fresh.id);
  await site.bringToFront();
@@ -338,7 +452,9 @@ let context;
  await session.send("ServiceWorker.stopWorker",{versionId:version});
  await new Promise(r=>setTimeout(r,500));
  const after=(await send("getState")).state;
- assert.equal(after.chats.length,5);
+ assert.equal(after.chats.length,8);
+ assert.equal(after.chats.filter(c=>c.question==="Inspect my selection" && c.answer==="Selection verified.").length,1);
+ assert.doesNotMatch(JSON.stringify(after),/data:image/);
  assert.equal(after.autoApprove,true);
  assert.equal(after.turbo,false);
  assert.equal((await send("setTurbo",{enabled:true})).state.turbo,true);

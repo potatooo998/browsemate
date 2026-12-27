@@ -2,17 +2,88 @@
   "use strict";
   if (globalThis.__browsermate?.waitForChange) return;
   let references = new Map(), snapshotId = "", snapshotURL = "", controlSet = "";
-  const sensitive = element => /password/i.test(element.type || "") || /(?:cc-|one-time-code|current-password|new-password)/i.test(element.autocomplete || "") || /\b(card number|cvv|cvc|security code|verification code|otp|password)\b/i.test([element.name, element.id, element.placeholder, element.getAttribute("aria-label")].join(" "));
+  const privateField = /\b(card number|cvv|cvc|security code|verification code|one.time code|otp|password|passcode)\b/i;
+  function sensitive(element, name) {
+    if (/password/i.test(element.type || "") || /(?:cc-|one-time-code|current-password|new-password)/i.test(element.autocomplete || "") ||
+        privateField.test([element.name, element.id, element.placeholder, element.getAttribute("aria-label")].join(" "))) return true;
+    return !!(element.isContentEditable || element.matches?.("input,textarea,select,[role=textbox]")) &&
+      privateField.test(name || label(element));
+  }
+  const selectors = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[contenteditable="true"],[contenteditable=""],[tabindex="0"][aria-label],[tabindex="0"][aria-labelledby],[onclick],' +
+    ["button","link","checkbox","switch","tab","radio","menuitem","menuitemcheckbox","menuitemradio","combobox","option","textbox","searchbox","treeitem"].map(role=>'[role="'+role+'"]').join(",");
+  // Keep root discovery and hit testing local. Closed roots and frames
+  // are never traversed. Each ID still points to one actual DOM node.
+  let roots = [document];
+  function discoverRoots() {
+    roots = [document];
+    for (const root of roots) {
+      for (const node of root.querySelectorAll("*")) {
+        if (node.shadowRoot?.mode === "open") roots.push(node.shadowRoot);
+      }
+    }
+  }
+  const queryAll = selector => roots.flatMap(root => [...root.querySelectorAll(selector)]);
+  const parentOf = node => node.parentElement || node.getRootNode?.().host;
+  function closest(node, selector) {
+    while (node) {
+      const match = node.closest(selector);
+      if (match) return match;
+      node = node.getRootNode?.().host;
+    }
+  }
+  const rendered = (rect,style) => rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" &&
+    style.visibility !== "collapse" && style.display !== "none" && style.opacity !== "0";
+  // Cache shared clipping ancestors only for the duration of a single read.
+  let clipping;
+  function bounds(node) {
+    if (!node || node === document.documentElement) return {left:0,top:0,right:innerWidth,bottom:innerHeight};
+    if (clipping?.has(node)) return clipping.get(node);
+    const style = getComputedStyle(node);
+    let area = style.opacity === "0" || style.contentVisibility === "hidden" ? null : bounds(parentOf(node));
+    if (area && node !== document.body && /auto|scroll|hidden|clip/.test(style.overflow)) {
+      const box = node.getBoundingClientRect();
+      area = {left:Math.max(area.left,box.left),right:Math.min(area.right,box.right),
+        top:Math.max(area.top,box.top),bottom:Math.min(area.bottom,box.bottom)};
+    }
+    clipping?.set(node,area);
+    return area;
+  }
   const visible = element => {
-    const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
-    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth && style.visibility !== "hidden" && style.display !== "none";
+    const rect = element.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.right <= 0 || rect.top >= innerHeight || rect.left >= innerWidth ||
+        !rendered(rect,getComputedStyle(element))) return false;
+    const area = bounds(parentOf(element));
+    return !!area && rect.bottom > area.top && rect.right > area.left && rect.top < area.bottom && rect.left < area.right;
   };
+  const clean = text => (text || "").replace(/\s+/g," ").trim();
+  function relatedText(element, attribute) {
+    const ids = element.getAttribute(attribute);
+    if (!ids) return "";
+    const root = element.getRootNode();
+    return clean(ids.split(/\s+/).slice(0,8).map(id => {
+      const node = root.getElementById(id);
+      if (!node || node.isContentEditable || node.matches("input,textarea,select,script,style")) return "";
+      return labelText(node);
+    }).join(" ")).slice(0,180);
+  }
+  function labelText(node) {
+    if (!node.querySelector?.("textarea,select,[contenteditable]")) return node.innerText ?? node.textContent;
+    // Chromium can include every option in a wrapping label's innerText.
+    // Read only rendered caption text, keeping the option list separate.
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let child;
+    while ((child = walker.nextNode())) {
+      if (!child.parentElement.closest("textarea,select,[contenteditable],script,style") && child.textContent.trim() && visible(child.parentElement))
+        parts.push(child.textContent);
+    }
+    return parts.join(" ");
+  }
   function label(element) {
-    const ids = element.getAttribute("aria-labelledby");
-    const named = ids && ids.split(/\s+/).slice(0,8).map(id => document.getElementById(id)?.innerText).join(" ").trim();
+    const named = relatedText(element,"aria-labelledby");
     const caption = element.tagName === "INPUT" && /^(?:button|submit|reset)$/.test(element.type) && element.value;
-    const text = named || element.getAttribute("aria-label") || (element.labels && [...element.labels].map(x => x.innerText).join(" ")) ||
-      caption || element.innerText?.trim() || element.getAttribute("alt") || element.placeholder || element.title ||
+    const text = named || element.getAttribute("aria-label") || (element.labels && [...element.labels].map(x => labelText(x)).join(" ")) ||
+      caption || (!element.isContentEditable && !["SELECT","TEXTAREA"].includes(element.tagName) && clean(labelText(element))) || element.getAttribute("alt") || element.placeholder || element.title ||
       element.querySelector?.("img[alt]")?.alt || element.querySelector?.("svg title")?.textContent || element.name || element.id || element.tagName;
     return text.replace(/\s+/g, " ").trim().slice(0, 180);
   }
@@ -20,11 +91,19 @@
     // A button defaults to type=submit even when it has no form to submit.
     let type = element.type || element.getAttribute("role") || element.tagName.toLowerCase();
     if (element.tagName === "BUTTON" && type === "submit" && !element.form && !element.hasAttribute("type")) type = "button";
-    const form = element.form || element.closest("form");
-    return {label:label(element), type, href:element.href || "", context:(form?.getAttribute("aria-label") || "").slice(0,160),
-      sensitive:sensitive(element), download:element.hasAttribute("download")};
+    const role = element.getAttribute("role");
+    if (type === "button" && ["tab","menuitem","option","menuitemcheckbox","menuitemradio","switch","checkbox","radio","combobox"].includes(role)) type = role;
+    const form = element.form || closest(element,"form");
+    const group = closest(element,'dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="group"],fieldset,article,tr,li');
+    const heading = group?.querySelector("legend,h1,h2,h3,h4,th,[role=heading]");
+    const context = [form?.getAttribute("aria-label"),group?.getAttribute("aria-label"),
+      group && relatedText(group,"aria-labelledby"),heading && !heading.isContentEditable && visible(heading) && clean(labelText(heading)),
+      relatedText(element,"aria-describedby")].filter(Boolean).join(" · ").slice(0,200);
+    const name = label(element);
+    return {label:name, type, href:element.href || "", context,
+      sensitive:sensitive(element,name), download:element.hasAttribute("download")};
   }
-  const disabled = element => element.disabled || element.matches?.(":disabled") || element.closest('[inert],[aria-disabled="true"]');
+  const disabled = element => element.disabled || element.matches?.(":disabled") || closest(element,'[inert],[aria-disabled="true"]');
   const fingerprint = element => JSON.stringify(describe(element));
   const codingPage = () => location.protocol === "https:" &&
     /^(www\.)?leetcode\.com$/.test(location.hostname) && location.pathname.startsWith("/problems/");
@@ -69,7 +148,7 @@
   }
   // A click can unload this document. Acknowledge dispatch immediately and
   // wait for rendering only in the next read, which is safe to retry.
-  let settling, lastEdit, editGroup, snapshotPlayer, lastView;
+  let settling, lastEdit, editGroup, snapshotPlayer, lastView, lastViewClick;
   // Track only locally generated strings. A framework can replace the
   // original input while preserving the text of a fictional draft.
   const drafts = new Set();
@@ -81,7 +160,10 @@
       else if (fieldValue(element) === "") item.empty = true;
       if (fieldValue(element)) item.occupied = true;
     }
-    if (element.tagName === "SUMMARY") {
+    if (element.tagName === "SELECT") {
+      item.selected = [...element.selectedOptions].slice(0,12).map(o=>clean(o.label).slice(0,180));
+      item.state = item.label + " selected=" + item.selected.join(", ");
+    } else if (element.tagName === "SUMMARY") {
       item.state = item.label + " expanded=" + !!element.closest("details")?.open;
     } else if (element.type === "checkbox" || element.type === "radio") {
       item.state = item.label + (element.checked ? " checked" : " unchecked");
@@ -110,7 +192,7 @@
   function panelState(element) {
     const id = element.getAttribute("aria-controls");
     if (!id || /\s/.test(id)) return;
-    const panel = document.getElementById(id);
+    const panel = element.getRootNode().getElementById(id);
     if (!panel || !panel.matches('[role="menu"],[role="listbox"],[role="tabpanel"]')) return;
     if (panel.hidden || panel.getAttribute("aria-hidden") === "true" ||
         getComputedStyle(panel).display === "none") return false;
@@ -122,10 +204,10 @@
   let changes;
   function armChanges() {
     changes?.finish();
-    if (typeof MutationObserver === "undefined") return;
+    if (typeof MutationObserver === "undefined" || !document.documentElement) return;
     let resolve;
     const promise = new Promise(done => { resolve = done; });
-    const events = ["readystatechange","input","change","transitionend","animationend","playing","canplay","ended"];
+    const events = ["readystatechange","input","change","transitionend","animationend","playing","canplay","ended","loadeddata","pause","error"];
     const observer = new MutationObserver(finish);
     function finish() {
       clearTimeout(deadline);
@@ -134,7 +216,7 @@
       resolve(true);
     }
     const deadline = setTimeout(finish,1500);
-    observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,
+    for (const root of roots) observer.observe(root === document ? document.documentElement : root,{subtree:true,childList:true,characterData:true,attributes:true,
       attributeFilter:["disabled","hidden","open","class","style","inert","readonly","aria-readonly","aria-disabled","aria-hidden","aria-busy","aria-label","aria-expanded","aria-checked","aria-pressed","aria-selected","aria-controls"]});
     for (const name of events) document.addEventListener(name,finish,true);
     changes = {promise,finish};
@@ -142,13 +224,13 @@
   function waitForChange(id) {
     return !isCurrent(id) || changes?.promise || false;
   }
-  function watchRender(kind, control, turbo, element) {
+  function watchRender(kind, control, turbo, element, awaitState) {
     if (typeof MutationObserver === "undefined") return;
     const typing = kind === "type";
     const edit = typing || kind === "select";
     const quietMs = turbo ? 0 : edit ? 16 : control?.state ? 28 : 65;
     settling = new Promise(resolve => {
-      let quiet, deadline, finished = false;
+      let quiet, deadline, frame, finished = false;
       const events = turbo ? ["transitionend","animationend","playing","canplay"] : [];
       const observer = new MutationObserver(changed);
       function finish() {
@@ -156,6 +238,7 @@
         finished = true;
         clearTimeout(quiet);
         clearTimeout(deadline);
+        if (frame != null) cancelAnimationFrame(frame);
         observer.disconnect();
         for (const name of events) document.removeEventListener(name,changed,true);
         resolve();
@@ -166,8 +249,13 @@
           const item = {label:control.label,type:control.type};
           controlState(element,item);
           if (item.state && item.state !== control.state) return finish();
+          // A menu can animate or mutate its children before its own
+          // state changes. A CSS transition may not mutate the DOM at all.
+          if (awaitState && frame == null && typeof requestAnimationFrame === "function")
+            frame = requestAnimationFrame(() => { frame = null; ready(); });
+          if (awaitState) return;
         }
-        const busy = document.querySelectorAll('[aria-busy="true"],[role="progressbar"]');
+        const busy = queryAll('[aria-busy="true"],[role="progressbar"]');
         if (![...busy].some(visible)) finish();
       }
       function changed() {
@@ -182,14 +270,14 @@
       }
       const attributes = ["hidden","disabled","open","aria-label","aria-pressed","aria-expanded","aria-busy","aria-selected","aria-checked"];
       if (turbo) attributes.push("class","style","inert","readonly","aria-readonly","aria-hidden","aria-disabled","aria-controls");
-      observer.observe(document.documentElement, {
+      for (const root of roots) observer.observe(root === document ? document.documentElement : root, {
         subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:attributes
       });
       for (const name of events) document.addEventListener(name,changed,true);
       deadline = setTimeout(finish, typing ? 200 : 500);
       // A native edit or toggle need not emit a DOM mutation.
       if (turbo && (edit || control?.state)) queueMicrotask(() => {
-        if (edit) return ready();
+        if (edit || awaitState) return ready();
         const item = {label:control.label,type:control.type};
         if (element.isConnected) controlState(element,item);
         if (item.state && item.state !== control.state) finish();
@@ -213,6 +301,8 @@
         return page && {...page,renderWaitMs};
       });
     }
+    discoverRoots();
+    clipping = new WeakMap();
     if (!recheck) {
       armChanges();
       snapshotId = crypto.randomUUID();
@@ -227,28 +317,29 @@
     };
     const controls = [];
     const coding = codingSnapshot(controls);
-    const selectors = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[role="button"],[role="link"],[contenteditable="true"],[role="checkbox"],[role="tab"],[role="switch"],[role="menuitem"],[role="radio"],[tabindex="0"][aria-label],[tabindex="0"][aria-labelledby],[onclick]';
-    for (const element of document.querySelectorAll(selectors)) {
+    let truncated = false;
+    for (const element of queryAll(selectors)) {
       if (coding && element.closest(".monaco-editor")) continue;
       if (!visibleHere(element) || disabled(element) || typeof element.click !== "function") continue;
-      if (element.parentElement?.closest('a[href],button,[role="button"],[role="link"]')) continue;
+      if (closest(parentOf(element),'a[href],button,[role="button"],[role="link"]')) continue;
       const id = String(controls.length + 1), description = describe(element);
       references.set(id, {element, fingerprint: JSON.stringify(description)});
       const item = {id, ...description};
       controlState(element, item);
+      if (lastViewClick?.element === element) item.clickFrom = lastViewClick.id;
       if (coding) {
         const locator = element.getAttribute("data-e2e-locator") || element.getAttribute("data-cy") || "";
         if (/run|submit/i.test(locator)) item.context = locator.slice(0,100);
       }
-      if (element.tagName === "SELECT") {
-        item.options = [...element.options].slice(0, 80).map(o => ({value:o.value, label:o.text, ...(o.matches(":disabled") ? {disabled:true} : {})}));
-        if (element.options.length > 80) item.truncated = true;
+      if (!item.sensitive && element.tagName === "SELECT") {
+        item.options = [...element.options].slice(0, 400).map(o => ({value:o.value, label:o.label, ...(o.matches(":disabled") ? {disabled:true} : {})}));
+        if (element.options.length > 400) item.truncated = true;
       }
       const ref = references.get(id);
       ref.state = item.state;
       if (!item.sensitive) ref.value = fieldValue(element);
       controls.push(item);
-      if (controls.length >= 100) break;
+      if (controls.length >= 1000) { truncated = true; break; }
     }
     // A reload or a replacement element can look identical, including its ID.
     // This local token follows the actual nodes over successive observations.
@@ -258,27 +349,71 @@
       // Even a change between two nonempty values must invalidate a group.
       return old.value !== ref.value && lastEdit?.get(ref.element)?.text !== ref.value;
     })) controlSet = crypto.randomUUID();
-    // Read visible text nodes only, excluding field contents.
-    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-    const texts = []; let length = 0, visited = 0, node;
-    while ((node = walker.nextNode()) && length < 16000 && visited++ < 15000) {
-      const parent = node.parentElement;
-      const text = node.textContent.replace(/\s+/g, " ").trim();
-      if (!text || !parent || !visibleHere(parent) || parent.closest("script,style,noscript,textarea,input,select,[contenteditable='true']")) continue;
-      if (text) { texts.push(text); length += text.length; }
+    // Group neighboring text in the same rendered block. This preserves
+    // split confirmations and negations without joining unrelated controls.
+    const texts = [];
+    let length = 0, visited = 0, block;
+    for (const root of roots) {
+      const walker = document.createTreeWalker(root === document ? document.body || document.documentElement : root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (length >= 64000 || ++visited > 40000) { truncated = true; break; }
+        const parent = parentOf(node), text = clean(node.textContent);
+        if (!text || !parent || parent.isContentEditable || !visibleHere(parent) ||
+            closest(parent,"script,style,noscript,textarea,input,select,[contenteditable]")) continue;
+        let container = parent;
+        while (container.parentElement && !container.matches('a,button,label,[role]') &&
+               ["inline","contents"].includes(getComputedStyle(container).display)) container = container.parentElement;
+        if (container === block) texts[texts.length-1] += " " + text;
+        else texts.push(text);
+        block = container;
+        length += text.length + 1;
+      }
     }
+    const regions = queryAll('dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="alert"],[role="status"],[aria-live]').filter(visibleHere)
+      .slice(0,16).map(e=>({role:e.getAttribute("role") || e.tagName.toLowerCase(),
+        label:relatedText(e,"aria-labelledby") || clean(e.getAttribute("aria-label")).slice(0,180)}));
     if (drafts.size) {
-      const fields = document.querySelectorAll('input[type="text"],input:not([type]),textarea');
+      const fields = queryAll('input[type="text"],input:not([type]),textarea');
       for (const value of drafts) {
         if (![...fields].some(field => field.value.includes(value))) drafts.delete(value);
       }
     }
     const player = snapshotPlayer = visiblePlayer();
-    return lastView = {id: snapshotId, controlSet, ...(drafts.size ? {fictionalDraft:true} : {}), coding, url: location.href, title: document.title, text: texts.join("\n").slice(0, 16000), controls,
+    const imageBlocked = queryAll("input,textarea,select,[contenteditable],[role=textbox]").some(e => visibleHere(e) && sensitive(e));
+    clipping = undefined;
+    return lastView = {id: snapshotId, ...(regions.length ? {regions} : {}), ...(truncated ? {truncated:true} : {}), controlSet, ...(drafts.size ? {fictionalDraft:true} : {}), coding, url: location.href, title: document.title, text: texts.join("\n").slice(0, 64000), controls,
       ...(player.state ? {hasVideo:true, video:player.state} : {}),
       ...(player.video?.controls ? {videoControls:true} : {}),
-      viewport: {width: innerWidth, height: innerHeight, scrollY, atBottom:scrollY + innerHeight >= (document.scrollingElement?.scrollHeight ?? Infinity) - 1}, hasFrames: !!document.querySelector("iframe"),
-      imageBlocked: [...document.querySelectorAll("input")].some(e => visible(e) && sensitive(e))};
+      viewport: {width: innerWidth, height: innerHeight, scrollY, atBottom:scrollY + innerHeight >= (document.scrollingElement?.scrollHeight ?? Infinity) - 1}, hasFrames: roots.some(root=>!!root.querySelector("iframe")), imageBlocked};
+  }
+  // Search by accessible name without exposing offscreen controls or
+  // dispatching them. A fresh snapshot supplies the only actionable IDs.
+  function seek(id, name, advance) {
+    if (!isCurrent(id)) return false;
+    const normalize = value => clean(value).toLowerCase().replace(/\s*[:*]$/, "");
+    const wanted = normalize(name);
+    if (wanted) {
+      const matches = [];
+      for (const e of queryAll(selectors)) {
+        if (disabled(e) || !rendered(e.getBoundingClientRect(),getComputedStyle(e)) ||
+            normalize(label(e)) !== wanted) continue;
+        matches.push(e);
+        if (matches.length > 1) break;
+      }
+      if (matches.length === 1 && !visible(matches[0])) {
+        matches[0].scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        return true;
+      }
+      if (matches.length) return false;
+    }
+    if (!advance) return false;
+    const panel = queryAll('dialog,[role="dialog"],[role="menu"],[role="listbox"],main,[role="main"]')
+      .find(e => e.scrollHeight > e.clientHeight + e.scrollTop + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY) && visible(e));
+    const area = panel || document.scrollingElement;
+    if (!area || area.scrollTop + area.clientHeight >= area.scrollHeight - 1) return false;
+    area.scrollBy({top:Math.round(area.clientHeight * .8),behavior:"instant"});
+    return true;
   }
   function check(action, id) {
     if (!isCurrent(id)) throw new Error("The page changed. Please ask again.");
@@ -292,8 +427,16 @@
         throw new Error("The target changed or is no longer visible. Check its current value.");
     }
     const rect = ref.element.getBoundingClientRect();
-    const top = document.elementFromPoint(Math.max(0, Math.min(innerWidth - 1, rect.x + rect.width / 2)), Math.max(0, Math.min(innerHeight - 1, rect.y + rect.height / 2)));
-    if (top && !ref.element.contains(top) && !top.contains(ref.element)) throw new Error("Another element covers the target. Please close it and ask again.");
+    const x = Math.max(0, Math.min(innerWidth - 1, rect.x + rect.width / 2));
+    const y = Math.max(0, Math.min(innerHeight - 1, rect.y + rect.height / 2));
+    let top = document.elementFromPoint(x,y);
+    while (top?.shadowRoot?.elementFromPoint && top !== ref.element) {
+      const inner = top.shadowRoot.elementFromPoint(x,y);
+      if (!inner || inner === top) break;
+      top = inner;
+    }
+    if (top && !ref.element.contains(top) && !top.contains(ref.element))
+      throw new Error("Another element covers the target. Please close it and ask again.");
     return ref.element;
   }
   function mark(element) {
@@ -306,8 +449,8 @@
     if (["click", "type", "select"].includes(action.action)) {
       // Recheck synchronously after inference or a review prompt. A new
       // warning or changed sibling must stop a group before the next write.
-      if (action.group && (!isCurrent(id) || JSON.stringify(lastView) !== JSON.stringify(snapshot(true))))
-        throw new Error("The target changed or is no longer visible. Check the form.");
+      if ((action.group || action.plannedView) && (!isCurrent(id) || JSON.stringify(lastView) !== JSON.stringify(snapshot(true))))
+        throw new Error("The target changed or is no longer visible. Check the page.");
       const element = check(action, id); mark(element);
       const ref = references.get(action.target);
       if (action.action === "click" && action.playback && !samePlayer(snapshotPlayer, visiblePlayer())) {
@@ -331,7 +474,8 @@
         if (normalize(model.getValue()) !== normalize(action.text)) throw new Error("The editor did not retain the solution. Check it before running.");
         return {ok:true};
       }
-      watchRender(action.action, action.control, action.turbo, element);
+      watchRender(action.action, action.control, action.turbo, element, action.awaitState || action.plannedView);
+      lastViewClick = action.plannedView || action.trackButton ? {element,id} : undefined;
       if (!action.group || editGroup !== action.group) lastEdit = new WeakMap();
       editGroup = action.group;
       if (action.action === "click") {
@@ -357,7 +501,7 @@
         const matches = element.tagName === "SELECT" && [...element.options].filter(o => o.value === action.text);
         const option = action.control?.options?.find(o => o.value === action.text);
         if (!matches || matches.length !== 1 || matches[0].matches(":disabled") ||
-            (option && matches[0].text !== option.label)) throw new Error("The option is unavailable.");
+            (option && matches[0].label !== option.label)) throw new Error("The option is unavailable.");
         element.value = action.text; element.dispatchEvent(new Event("input", {bubbles: true})); element.dispatchEvent(new Event("change", {bubbles: true}));
       }
       if (action.action === "type" || action.action === "select") {
@@ -376,8 +520,8 @@
     const watch = location.origin === "https://www.youtube.com" && location.pathname === "/watch";
     const player = watch && document.querySelector("#movie_player");
     if (watch && !player) return {};
-    if (player && player.classList.contains("ad-showing")) return {state:"ad"};
-    const videos = [...(player || document).querySelectorAll("video")].filter(visible);
+    if (player && (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting"))) return {state:"ad"};
+    const videos = (player ? [...player.querySelectorAll("video")] : queryAll("video")).filter(visible);
     if (videos.length !== 1) return videos.length ? {state:"multiple"} : {};
     const [video] = videos;
     const source = video.srcObject || video.currentSrc || video.getAttribute("src") || video.querySelector("source[src]")?.src;
@@ -419,9 +563,10 @@
       snapshotId = crypto.randomUUID();
       snapshotURL = location.href;
     }
-    const rows = [...document.querySelectorAll("a#video-title[href], a#video-title-link[href], ytd-video-renderer a[href]")].filter(visible).slice(0, 30)
+    const rows = [...document.querySelectorAll('a#video-title[href], a#video-title-link[href], ytd-video-renderer a[href*="/watch?"], yt-lockup-view-model a[href*="/watch?"]')]
+      .filter(a => !a.closest('ytd-ad-slot-renderer,ytd-promoted-video-renderer,ytd-promoted-sparkles-web-renderer,[is-ad],[data-ad-slot]') && visible(a)).slice(0, 30)
       .map(a => ({url: a.href, title: (a.getAttribute("title") || a.innerText || a.getAttribute("aria-label") || "").trim().slice(0, 200)}));
     return watch ? {rows,id:snapshotId,url:snapshotURL} : rows;
   }
-  globalThis.__browsermate = {waitForChange, adaptive:true, tracksEdits:true, tracksPlayback:true, tracksControls:true, tracksFields:true, isCurrent, snapshot, execute, playVisibleVideo, youtubeResults};
+  globalThis.__browsermate = {seek, waitForChange, adaptive:true, tracksEdits:true, tracksPlayback:true, tracksControls:true, tracksFields:true, isCurrent, snapshot, execute, playVisibleVideo, youtubeResults};
 })();

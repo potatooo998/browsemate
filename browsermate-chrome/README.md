@@ -8,13 +8,37 @@
 
 This build uses the Chromium side panel and Manifest V3. It supports Chrome 116 and newer and Chromium builds with the same extension APIs. Chrome and Firefox use separate installations. Keep the Firefox build for Firefox.
 
-## Turbo mode in 0.1.39
+## Faster tasks and replies in 0.1.42
 
-**Settings → Turbo mode** is on by default. It accelerates typed requests in **Do a task** with **Think** and **Screenshot** off. You can switch it off between tasks. Your browser profile remembers the setting. Approval preferences stay separate.
+In **Do a task**, say or type `Open a new tab` to open Google. You can also name an address or a search. Browsermate opens recognized destinations directly. This applies to Browsermate commands only. Your browser’s own New Tab button and keyboard shortcut stay unchanged.
+
+Try `Open new tab and search for ilayaraja songs and play one`. Browsermate searches YouTube, checks visible titles for a match, skips sponsored results and verifies playback. A clear match needs no AI call. For ambiguous titles, Browsermate can ask the selected model to choose from the visible results or ask you for a title. Ads, sign-in, consent prompts and browser playback restrictions can delay playback or require your help.
+
+When Browsermate asks for clarification, type just the missing detail under the question and click **Reply** or press **Enter**. Use **Shift+Enter** for a new line. For instance, reply `Kyoto` when asked for a city, or `the second one` to distinguish two matching links. Keep the original tab and page open. Browsermate rechecks the page and continues the unfinished step. A separate draft in the main composer stays intact. **Dismiss** ends the exchange.
+
+Replies may be shared with your selected provider as part of this request. Keep passwords, payment details and verification codes on the website. Action reviews and screenshot permissions still use their own buttons. In **Ask about page**, a follow-up reply sends fresh text context without resending the original screenshot.
+
+Open **Activity** for total time, browser waiting, retries, model latency and requested reasoning effort. Routine Gemini decisions request minimal thinking on supported Flash-Lite models and low thinking on Hydrogen. **Think** still applies to complex decisions. Model selection and billing settings stay unchanged.
+
+## Screenshot-free tasks
+
+**Do a task** starts with visible page text and controls. Browsermate reads labels, selected options, menus, dialogs and accessible open shadow roots. It verifies results with the current URL, retained edits, control states, confirmation text or video playback. Turbo keeps routine decisions local where possible.
+
+If the compact description leaves out a target, Browsermate checks the full available observation first. It can scroll to a matching control, look through a scrollable panel and wait for updates. After **four unsuccessful text retries** for a missing target or visual detail, an image-capable model can get one screenshot only if you choose **Share once**. The prompt names the website and provider. Review the visible page for private information. **Auto-approve all task actions** never approves sharing.
+
+**Don’t share** stops at the blocker and keeps completed steps in Activity. For a sequence of explicit commands, **Edit task** can restore just the remaining steps when the current step has not started. Check any partial work before continuing. Browsermate never saves or automatically resends the image. Verification and recovery of uncertain actions use text only. A visible sensitive input blocks capture. A text-only model stays selected and may need your help.
+
+**Ask about page** still has its own **Screenshot** checkbox. It applies only to that mode.
+
+## Turbo mode
+
+**Settings → Turbo mode** is on by default. It handles clear typed and voice commands for navigation, searches, playback and simple controls locally, even with **Think** on. Uncertain speech still goes to the composer for review. You can switch it off between tasks. Your browser profile remembers the setting. Approval preferences stay separate.
 
 Try these commands on a page with matching visible controls.
 
 - `Open the More menu then click Details`
+- `Show the More menu then take me to Details`
+- `Get more options then inspect their details`
 - `Open YouTube and search for red pandas`
 - `Fill these fields using Blue Sky for Title, Plan a hike for Description`
 - `Set City to Kyoto then choose English from Language then click Details`
@@ -25,7 +49,9 @@ Supported commands can run with zero model requests, even without a connected pr
 
 For a list of up to 20 exact “value for label” pairs, Turbo checks every visible target before starting. It verifies the previous edits before each change and checks the whole list again at the end. Existing text, ambiguous labels, conditional instructions and sensitive fields are excluded from this shortcut. When you request a menu by name, Browsermate checks its expanded state and can act as soon as a matching control becomes available.
 
-Open **Activity** after a task to see the total duration, time spent reading pages, acting, waiting and reviewing, retry count and individual model request times. **Local decisions** counts action or verification decisions that skipped an AI request. It does not estimate how many calls another version would have made. Timings come from the task you ran, with no extra model requests. The total includes some additional processing and values are rounded.
+For mixed tasks, Browsermate can start with a clear navigation command before asking the model to inspect the result. A single plan can also guide several menu or tab changes when the labels match your request in order. Browsermate checks the actual control and its new state before continuing. A missing or ambiguous target stops the shortcut. The model still checks open-ended requests against the final page.
+
+Open **Activity** after a task. **First action** measures time from task start until Browsermate asks the browser to act. **Between actions** shows the last 12 intervals between attempts, including page loading, AI requests and approval time. These timings describe attempts, so a blocked click can appear here. **Local decisions** counts decisions made without an AI request. Review the individual model request times, retry count and separate page, wait and review totals to see what slowed a task down. These measurements require no extra model requests.
 
 A model can propose up to six independent edits, dropdown choices or named toggles at once. Browsermate checks the current document, each target and earlier results before continuing. Navigation, a changed form or a required approval invalidates queued actions. Submissions are excluded from groups. For routine decisions, Browsermate prioritizes relevant visible text, controls and recent results. If that leaves out needed context, it can request another decision with the full observation.
 
@@ -55,7 +81,7 @@ For WhatsApp Web, use one exact contact name and a message. For example, type **
 
 Browsermate checks for a new matching outgoing message with a sent indicator. If the result is unclear, check the chat before attempting another send. Login prompts, duplicate names or changes in the WhatsApp Web interface can require manual help.
 
-These standalone commands run locally without a model request. For ordinary web tasks with **Think** and **Screenshot** off, Browsermate can also handle exact typed commands locally when a single visible control matches and the result can be verified.
+These standalone commands run locally without a model request. Turbo can also handle simple web commands locally when a single visible control matches and the result can be verified.
 
 ## Task approvals
 
@@ -73,7 +99,7 @@ If the tab briefly goes blank during navigation, Browsermate waits for the websi
 
 ## Faster tasks and completion checks
 
-For routine work, leave **Think** off and enable **Screenshot** only when you need visual details. Browsermate checks when the page settles after an action and sends a shorter description for the next decision. OpenRouter requests prioritize lower latency among eligible free providers for the selected model when **Think** is off. Site loading and provider response times still affect speed.
+Browsermate checks when the page settles after an action and sends a shorter description for the next decision. OpenRouter requests prioritize lower latency among eligible free providers for the selected model when **Think** is off. Site loading and provider response times still affect speed.
 
 With **Think** off, Browsermate can use up to 20 numbered or bulleted goals directly, one per line. It also recognizes simple sequences such as “Click More then click Details”. These skip the planning request. For an explicit typed command such as “Open https://example.org”, Browsermate can navigate locally and check the destination URL. Approval settings still apply.
 
@@ -85,11 +111,11 @@ Simple commands such as `Fill City with Kyoto` and `Open the Details link` can r
 
 In Turbo mode, try `Fill the form with Title "Blue Sky" and invent the rest`. Browsermate keeps the supplied title, labels fictional entries in its answer and leaves existing content alone. Review the draft and submit it yourself. If there are several matching fields or the form needs private details or a decision, Browsermate asks for help.
 
-With **Think** and **Screenshot** off, try typing `Fill in the title and description` on an empty draft form. If you leave out the content, Browsermate can enter a fictional community garden example in recognized creative fields such as a project title, description, summary or notes. It labels the samples, leaves existing values alone and stops before submission. Some sites save edits automatically. Use **Review every action** to inspect text before it goes on the page.
+With **Think** off, try typing `Fill in the title and description` on an empty draft form. If you leave out the content, Browsermate can enter a fictional community garden example in recognized creative fields such as a project title, description, summary or notes. It labels the samples, leaves existing values alone and stops before submission. Some sites save edits automatically. Use **Review every action** to inspect text before it goes on the page.
 
 For specific work, include the values you want. Browsermate asks for help when it needs real personal information, a login, a verification code, a permission or a decision it cannot make. Enter private details directly on the website. Check the page and give a new instruction for the remaining work.
 
-For other tasks, a plan or an intermediate result can include one suggested click, field edit or selection. Browsermate checks the result and reads the page again. It discards the suggestion if the page or controls changed, the target is ambiguous or the action needs special confirmation. This shortcut stays off during retries, uncertain outcomes and tasks that use **Think** or **Screenshot**. When a task used AI, **Activity** shows the total time waiting for model requests, including retries.
+For other tasks, a plan or an intermediate result can include one suggested click, field edit or selection. Browsermate checks the result and reads the page again. It discards the suggestion if the page or controls changed, the target is ambiguous or the action needs special confirmation. This shortcut stays off during retries, uncertain outcomes and tasks that use **Think** or a one-time image. When a task used AI, **Activity** shows the total time waiting for model requests, including retries.
 
 ## Multi-step tasks
 
@@ -101,7 +127,7 @@ Each goal starts with eight decisions, or 16 on a coding page. Browsermate allow
 
 If a click or edit might already have worked, Browsermate checks the page up to seven times without repeating that action. It can resume unfinished work once the page shows the result. If the outcome remains unclear, check the page before starting another task. Activity shows each check.
 
-Each failed step can get up to seven retries. Browsermate reads the page again before retrying and shows the error and retry number below your prompt. Activity keeps the recent errors. This can send another screenshot if enabled and consume more provider quota. Browsermate stops for denied approvals, invalid credentials, blocked pages, exhausted quotas and requests that need your input. Long provider cooldowns still require waiting. **Ask about page** keeps its single-request behavior.
+Each failed step can get up to seven retries. Browsermate reads the page again before retrying and shows the error and retry number below your prompt. Activity keeps the recent errors. Additional model requests can consume more provider quota. Retries do not resend screenshots. Browsermate stops for denied approvals, invalid credentials, blocked pages, exhausted quotas and website prompts that require manual input. Long provider cooldowns still require waiting. **Ask about page** uses one request per message.
 
 ## Voice assistant (0.1.30)
 
@@ -121,7 +147,7 @@ If the helper is missing, unavailable or fails, Browsermate uses its built-in Wh
 
 ### Reviewing voice input
 
-Local corrections turn phrases such as “open a new tap” into “open a new tab” and leave quoted text alone. When you submit an unedited voice request, the selected AI uses the sentence and visible page to interpret likely speech errors in the same request. Edit the draft to use your exact wording.
+Local corrections turn phrases such as “open a new tap” into “open a new tab” and leave quoted text alone. When an unedited voice request needs AI, the selected model uses the sentence and visible page to interpret likely speech errors in the same request. Edit the draft to use your exact wording.
 
 Use **Settings → Voice assistant → Microphone** to choose your input. **Test microphone** records three seconds and plays them back locally without sending a command. After granting access, reopen the input list if needed. If you hear silence, static or desktop audio, select another microphone and repeat the test.
 

@@ -43,6 +43,14 @@ test("legacy single-use helpers and models without low effort remain supported",
   assert.equal(f.closed(),2);
   assert.ok(f.messages.every(m=>!m.low));
 });
+test("lighter advertised effort also applies to full page routine decisions",async()=>{
+  const f=fixture([{text:'{"action":"done"}'}]);
+  const model={id:"gpt-test",routineEffort:"minimal",low:true,high:true};
+  for(const options of [{},{deep:true},{snapshot:{coding:{}}},{compact:false},{mode:"answer"}])
+    await f.gpt.call("",model,{mode:"act",compact:true,...options});
+  assert.deepEqual(f.messages.map(m=>m.routineEffort),["minimal",undefined,undefined,"minimal",undefined]);
+  assert.ok(f.messages.every(m=>!m.fast));
+});
 test("Fast needs an explicit request and advertised support, and never applies to Ask",async()=>{
   const f=fixture([{text:'{"action":"done"}'}]);
   const model={id:"gpt-6.3-astra",fast:true,low:true,nextAction:true};

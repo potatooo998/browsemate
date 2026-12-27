@@ -201,6 +201,13 @@ header { padding-block:9px }
 #help-next { color:#ccc }
 #help-next:empty { display:none }
 #task-help .row { margin:13px 0 0 }
+#task-replies { white-space:pre-wrap; font-size:13px; margin-bottom:12px }
+#task-replies p { color:var(--muted); margin:6px 0 }
+#reply-box { margin-top:12px; padding-bottom:12px; border-bottom:1px solid #484848 }
+#task-reply { font:14px/1.45 system-ui,sans-serif; display:block; width:100%; padding:10px; resize:vertical; border:1px solid #606060; border-radius:10px; background:var(--bg) }
+#reply-box .row { justify-content:space-between; margin-top:8px }
+#reply-hint { font-size:12px; color:var(--muted) }
+#send-reply { flex:none }
 
 #page-picker label { margin-top:0 }
 #page-picker select { text-overflow:ellipsis }

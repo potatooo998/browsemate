@@ -41,6 +41,8 @@
     voice?.update(!connected || busy || paused);
     $("start").disabled = !connected || busy || paused || !!voice?.busy();
     $("stop").disabled = !currentState?.running;
+    $("task-reply").disabled = !connected || busy || paused || !!voice?.busy();
+    $("send-reply").disabled = $("task-reply").disabled || !$("task-reply").value.trim();
     $("save-settings").disabled = !connected || busy || paused;
     $("forget-key").disabled = !connected || busy;
     $("forget-key").hidden = !currentState?.hasKey && currentState?.keyring?.gemini !== "retry";
@@ -196,7 +198,26 @@
     if (noticeChanged) notice.textContent = state.taskNotice || "";
     const help = $("task-help");
     const prompt = !state.running && state.taskHelp;
-    const showHelp = prompt && (help.hidden || newTurn);
+    const reply = $("task-reply");
+    const replyId = prompt?.replyId || "";
+    const showHelp = prompt && (help.hidden || newTurn || reply.dataset.id !== replyId);
+    if (reply.dataset.id !== replyId) {
+      reply.dataset.id = replyId;
+      reply.value = "";
+      $("send-reply").disabled = true;
+    }
+    $("reply-box").hidden = !replyId;
+    $("edit-task").classList.toggle("primary",!replyId);
+    const replies = state.replies || [];
+    $("task-replies").hidden = !replies.length;
+    if (newTurn || $("task-replies").childElementCount !== replies.length)
+      $("task-replies").replaceChildren(...replies.map(({question,answer})=>{
+        const entry = document.createElement("div");
+        const prompt = document.createElement("p");
+        prompt.textContent = question;
+        entry.append(prompt,document.createTextNode("You · " + answer));
+        return entry;
+      }));
     notice.hidden = !state.taskNotice || !!prompt;
     help.hidden = !prompt;
     $("answer").hidden = !!prompt && state.answer === prompt.reason;
@@ -214,6 +235,10 @@
     $("approval").hidden = !state.pending;
     document.body.classList.toggle("reviewing", !!state.pending);
     if (state.pending) {
+      const sharing = state.pending.screenshot;
+      $("approval").querySelector("h2").textContent = sharing ? "Share one screenshot?" : "Review next action";
+      $("approve").textContent = sharing ? "Share once" : "Allow action";
+      $("decline").textContent = sharing ? "Don’t share" : "Stop task";
       $("approval-description").textContent = `${state.pending.description}\nTarget: ${state.pending.target}`;
       $("approval-text").textContent = state.pending.text;
     }
@@ -225,7 +250,10 @@
     }
     $("usage").textContent = state.calls ? `${state.calls} AI call${state.calls === 1 ? "" : "s"} this task${state.tokens ? ` · ${state.tokens.toLocaleString()} tokens reported` : ""}` : "";
     if (review) reveal($("approval"));
-    else if (showHelp && $("settings").hidden) reveal(help);
+    else if (showHelp && $("settings").hidden) {
+      reveal(help);
+      if (replyId && !$("task").value) reply.focus({preventScroll:true});
+    }
     else if (noticeChanged && state.taskNotice && $("settings").hidden && (finished || followOutput)) reveal(notice);
     else if ($("settings").hidden && (newTurn || (followOutput && (answerChanged || finished)))) {
       scroller.scrollTop = scroller.scrollHeight;
@@ -233,6 +261,7 @@
   }
   function setMode(value) {
     mode = value;
+    $("image").closest("label").hidden = mode === "act";
     document.body.classList.toggle("acting", mode === "act");
     for (const name of ["answer", "act"]) { $(`${name}-mode`).classList.toggle("selected", name === mode); $(`${name}-mode`).setAttribute("aria-pressed", String(name === mode)); }
     $("review-label").hidden = mode !== "act" || !!currentState?.autoApprove;
@@ -270,10 +299,28 @@
   }
   $("task").oninput = resizeComposer;
   $("dismiss-help").onclick = () => send({type:"dismissTaskHelp",turnId:currentState.turnId}).catch(report);
+  $("task-reply").oninput = controls;
+  $("task-reply").onkeydown = event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      $("send-reply").click();
+    }
+  };
+  $("send-reply").onclick = async () => {
+    const id = currentState?.taskHelp?.replyId;
+    const text = $("task-reply").value;
+    if (!id || !text.trim() || $("send-reply").disabled) return;
+    pendingCommand = true; localError = ""; controls();
+    try {
+      const tab = await currentPage();
+      await send({type:"replyTask",id,text,tabId:tab?.id,windowId});
+    } catch (error) { report(error); }
+    finally { pendingCommand = false; controls(); feedback(); }
+  };
   $("edit-task").onclick = () => {
     if (currentState?.running || !currentState?.taskHelp?.edit || voice?.busy()) return;
     const task = $("task");
-    if (!task.value) task.value = currentState.question;
+    if (!task.value) task.value = currentState.taskHelp.remaining || currentState.question;
     setMode("act");
     task.focus();
     task.setSelectionRange(task.value.length,task.value.length);
@@ -286,7 +333,7 @@
   $("answer-mode").onclick = () => setMode("answer");
   $("act-mode").onclick = () => setMode("act");
   function renderCatalog(selected = $("router-model").value) {
-    const models = catalog.filter(item => item.free && (mode !== "act" || item.structured || item.jsonMode) && (!$("image").checked || item.image));
+    const models = catalog.filter(item => item.free && (mode !== "act" || item.structured || item.jsonMode) && (mode === "act" || !$("image").checked || item.image));
     const priority = m => m.id === "openrouter/free" ? 0 : m.image ?
       (m.id.startsWith("google/gemma") ? 2 : 1) : 3;
     models.sort((a,b)=>priority(a)-priority(b));
@@ -395,7 +442,7 @@
   };
   $("router-refresh").onclick=()=>loadCatalog();
   $("router-save").onclick=async()=>{
-    try{render((await send({type:"routerSave",model:$("router-model").value,mode,image:$("image").checked})).state);$("settings").hidden=true;$("task").focus();}
+    try{render((await send({type:"routerSave",model:$("router-model").value,mode,image:mode === "answer" && $("image").checked})).state);$("settings").hidden=true;$("task").focus();}
     catch(error){report(error);}
   };
   const hasCredential = state => state?.provider === "chatgpt" ? state.gptConnected && state.gptModel : state?.provider === "openrouter" ? state.routerConnected : state?.hasKey;
@@ -526,7 +573,7 @@
     if (!connected || pendingCommand || currentState?.running || currentState?.enabled === false) return;
     const {tabRequest,switchFirst,follow,command,local} = BrowsermatePolicy.taskRequest(mode, $("task").value);
     if (!hasCredential(currentState) && !local && !BrowsermatePolicy.localCandidate(mode, follow, {
-      turbo:currentState.turbo,voice:voice.isVoice($("task").value),deep:$("deep").checked,image:$("image").checked
+      turbo:currentState.turbo,voice:voice.isVoice($("task").value),deep:$("deep").checked,image:mode === "answer" && $("image").checked
     })) {
       $("settings").hidden=false;
       if(currentState?.provider==="chatgpt"){reveal($("gpt-settings"));report(new Error("Sign in to ChatGPT and choose a model in Settings."));}
@@ -536,7 +583,7 @@
     }
     if (!$("task").value.trim()) { report(new Error("Type a question or task first.")); $("task").focus(); return; }
     const draft = $("task").value;
-    const request = {type:"start", task:draft, voice:voice.isVoice(draft), mode, image:$("image").checked, deep:$("deep").checked, reviewAll:$("review-all").checked};
+    const request = {type:"start", task:draft, voice:voice.isVoice(draft), mode, image:mode === "answer" && $("image").checked, deep:$("deep").checked, reviewAll:$("review-all").checked};
     pendingCommand = true; localError = ""; localStatus = "Starting your request…"; controls(); feedback();
     try {
       const tab=await currentPage();

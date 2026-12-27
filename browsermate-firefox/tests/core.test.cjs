@@ -912,7 +912,7 @@ test("only explicit task commands request a new tab",()=>{
   assert.equal(policy.newTabRequest("answer","Open a new tab"),null);
   assert.equal(policy.newTabRequest("act","Do not open a new tab"),null);
   assert.equal(policy.newTabRequest("act","Open a new table"),null);
-  assert.deepEqual(policy.newTabRequest("act","Please open a new tab."),{url:"",task:""});
+  assert.deepEqual(policy.newTabRequest("act","Please open a new tab."),{url:"https://www.google.com/",task:""});
   assert.equal(policy.newTabRequest("act","Open example.org in a new tab").url,"https://example.org");
   assert.equal(policy.newTabRequest("act","Open a new tab and then search for books").task,"search for books");
   assert.equal(policy.newTabRequest("act","In a new tab, play music on YouTube").task,"play music on YouTube");
@@ -951,10 +951,11 @@ test("a new tab stays in the task window, and switching away cancels before navi
     {browser,BrowsermatePolicy:policy,BrowsermateAI:ai,setTimeout,clearTimeout,AbortController,DOMException,performance,URL});
   const send=(type,data)=>listener({type,...data},{id:browser.runtime.id,url:browser.runtime.getURL("sidebar.html")});
   await send("settings",{key:"fixture"});
-  assert.ok((await send("start",{task:"Open a new tab and search for books",mode:"act",image:true,tabId:8,windowId:7})).ok);
+  assert.ok((await send("start",{task:"Open a new tab and find a site for comparing books",mode:"act",image:true,voice:true,tabId:8,windowId:7})).ok);
   const {input,signal}=await started;
   assert.equal(input.snapshot.blank,true);
-  assert.equal(input.task,"search for books");
+  assert.equal(input.image,null);
+  assert.equal(input.task,"find a site for comparing books");
   activate({windowId:7,tabId:8});
   assert.ok(signal.aborted);
   resolveDecision({action:{action:"navigate",text:"https://example.org/"}});
@@ -966,6 +967,7 @@ async function navigationFixture(changes, dispatchError) {
   const pages = [], clicks = [], reasons = [];
   const tab = {id:1,windowId:1,url:"https://example.test/0",status:"complete"};
   const f = sessionFixture({
+    saved:{turbo:false},
     timer:(fn,ms)=>setTimeout(fn,ms<=6000?1:ms),
     query:async()=>[{...tab}],
     executeScript:async(id,options)=>{
