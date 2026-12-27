@@ -65,7 +65,6 @@ Speech recognition runs locally. Built-in Whisper supports offline transcription
 - **Turbo** handles clear navigation, search, playback and control actions locally. The selected model handles decisions that need page context. Browsermate can validate a small group of independent edits in a single pass, with approval checks still applied.
 - **ChatGPT on Linux Firefox** uses a native helper to connect to the Codex app server. Each GPT request gets a fresh isolated thread. Turbo can reuse the connection for up to 60 idle seconds. Supported models can offer an optional Fast tier for task requests, which may use more plan allowance or credits.
 - **Activity** shows the steps executed, model calls and timings, requested reasoning effort, Codex setup when available, browser waits, review time and retries. **Copy error details** makes supported provider errors easier to diagnose.
-- The [0.1.42 benchmark report](Browsermate-0.1.42-benchmarks.md) includes separate results for controlled browser runs and live model requests.
 
 ## Screenshots
 
