@@ -66,18 +66,18 @@ Speech recognition runs locally. Built-in Whisper supports offline transcription
 - **ChatGPT on Linux Firefox** uses a native helper to connect to the Codex app server. Each GPT request gets a fresh isolated thread. Turbo can reuse the connection for up to 60 idle seconds. Supported models can offer an optional Fast tier for task requests, which may use more plan allowance or credits.
 - **Activity** shows the steps executed, model calls and timings, requested reasoning effort, Codex setup when available, browser waits, review time and retries. **Copy error details** makes supported provider errors easier to diagnose.
 
-## Screenshots
+## Preview screenshots
 
 These captures show the 0.1.42 Chromium sidebar in a controlled local demo. The model replies used for the action and screenshot examples were scripted.
 
 | Screenshot | What it shows |
 | --- | --- |
-| [Home screen](screenshots/01-home.png) | The idle sidebar and page question shortcuts |
-| [Action review](screenshots/02-review-action.png) | A pending Submit action awaiting approval |
-| [Verified result](screenshots/03-verified-result.png) | The completed action and observed button state |
-| [One-time screenshot permission](screenshots/04-share-once.png) | The site and provider shown before image sharing |
+| [Home screen](preview-screenshots/01-home.png) | The idle sidebar and page question shortcuts |
+| [Action review](preview-screenshots/02-review-action.png) | A pending Submit action awaiting approval |
+| [Verified result](preview-screenshots/03-verified-result.png) | The completed action and observed button state |
+| [One-time screenshot permission](preview-screenshots/04-share-once.png) | The site and provider shown before image sharing |
 
-See the [Chrome guide](browsermate-chrome/README.md) or [Firefox guide](browsermate-firefox/README.md) for platform-specific configuration. The [eight-page feature PDF](Browsermate-OpenAI-8pages.pdf) is also in this folder.
+See the [Chrome guide](browsermate-chrome/README.md) or [Firefox guide](browsermate-firefox/README.md) for platform-specific configuration. The [Browsemate Tour PDF](browsemate-tour.pdf) is also in this folder.
 
 
 ## Source and development
