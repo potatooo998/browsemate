@@ -86,13 +86,12 @@ See the [Chrome guide](browsermate-chrome/README.md) or [Firefox guide](browserm
 | --- | --- |
 | [browsermate-chrome](browsermate-chrome/) | Chromium side panel, Manifest V3 worker, task runner and native helpers |
 | [browsermate-firefox](browsermate-firefox/) | Firefox sidebar, task runner, Codex integration, native helpers and Firefox tests |
-| [chrome-tests](chrome-tests/) | Chromium task, navigation and voice tests |
 
 Load the corresponding source directory using the browser instructions above. The deterministic tests can run without provider credentials.
 
 ```sh
-node --test browsermate-firefox/tests/*.test.cjs chrome-tests/commands.cjs chrome-tests/task-recovery.cjs chrome-tests/voice-flow.cjs
+node --test browsermate-firefox/tests/*.test.cjs
 python3 -I browsermate-firefox/tests/chatgpt-host.py
 ```
 
-The browser smoke tests require Playwright and a Chromium executable. The bundled voice assets include their upstream license notices in each extension's `voice/` directory.
+The bundled voice assets include their upstream license notices in each extension's `voice/` directory.
