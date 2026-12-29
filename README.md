@@ -2,29 +2,31 @@
 
 ## Install Browsermate
 
+In regular windows, **+**, **Ctrl+T** (**Command+T** on Mac) and the Browsermate command `Open a new tab` open [Google](https://www.google.com/). If the browser asks about the new tab page, accept the change to keep Google. Opening a link or asking for a specific website still takes you directly there. Opening a new tab makes no AI request.
+
 ### Chrome and Chromium
 
-1. Download [Browsermate for Chrome](Browsermate-Chrome-0.1.47.zip) and extract it to a folder you plan to keep.
+1. Download [Browsermate for Chrome](Browsermate-Chrome-0.1.49.zip) and extract it to a folder you plan to keep.
 2. Open `chrome://extensions`, turn on **Developer mode**, then choose **Load unpacked** and select the extracted folder containing `manifest.json`.
 3. On a website, click Browsermate in the toolbar or press **Alt+Shift+M** to open the side panel. This build requires Chrome 116 or a compatible Chromium browser.
 
-**Updating Chrome on Windows** — Close the panel, extract 0.1.47 over the existing extension folder, run `setup-windows.cmd` again and click **Reload** in `chrome://extensions`. Open **Settings → Check local setup** to verify the updated helpers.
+**Updating Chrome on Windows** — Close the panel, extract 0.1.49 over the existing extension folder, run `setup-windows.cmd` again and click **Reload** in `chrome://extensions`. Open **Settings → Check local setup** to verify the updated helpers.
 
 ### Firefox
 
-1. Download [Browsermate for Firefox](Browsermate-Firefox-0.1.42.zip) and extract it.
+1. Download [Browsermate for Firefox](Browsermate-Firefox-0.1.49.zip) and extract it.
 2. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…**, then select the extracted `manifest.json`. Load it again after restarting Firefox.
 3. On a website, open Browsermate from the Extensions menu or press **Alt+Shift+B**.
 
 ### Connect a model
 
-Run setup from the extracted folder. Chrome and Firefox keep separate sign-ins. The Firefox 0.1.42 native helpers support Linux.
+Run setup from the extracted folder for each browser you use. Chrome and Firefox keep separate sign-ins.
 
-- **Windows with Chrome** — Install Python 3 for Windows and [Codex CLI](https://developers.openai.com/codex/cli/) for Windows. Double-click `setup-windows.cmd` in the extracted folder. It registers the helpers for your Windows user, tests Windows Credential Manager with a temporary entry and checks the Codex connection. You can use Gemini and OpenRouter independently of Codex.
+- **Windows** — Install Python 3 for Windows and [Codex CLI](https://developers.openai.com/codex/cli/) for Windows. Double-click `setup-windows.cmd` in the extracted folder. It registers the helpers for your Windows user, tests Windows Credential Manager with a temporary entry and checks the Codex connection. You can use Gemini and OpenRouter independently of Codex.
 - **Linux** — With Python 3 and Codex CLI installed, run `python3 -I native/chatgpt.py --install`. To remember OpenRouter and Gemini connections, install the libsecret `secret-tool` utility and run `python3 -I native/keyring.py --install`.
 - **macOS with Chrome** — See the [Chrome setup guide](browsermate-chrome/README.md#connect-your-chatgpt-account).
 
-Reopen Browsermate. In Chrome on Windows and Linux, click **Settings → Check local setup** to verify that this browser can reach Codex and save a temporary credential. The two results are independent. This check sends no AI prompt and does not test your provider account.
+Reopen Browsermate. On Windows and Linux, click **Settings → Check local setup** to verify that this browser can reach Codex and save a temporary credential. The two results are independent. This check sends no AI prompt and does not test your provider account.
 
 Choose **Settings → AI provider** to connect your account.
 
@@ -45,6 +47,8 @@ Browsermate can use ChatGPT through Codex, OpenRouter or Gemini to answer questi
 - Press **Enter** to send and **Shift+Enter** for a new line. Use **Think** to request deeper reasoning on compatible models.
 
 ## Run browser tasks
+
+Both 0.1.49 builds use the **Downloads** permission for image saves. Reload the updated extension and accept the browser’s permission prompt. In **Do a task**, try `Download the first two images then WhatsApp Alex: "Saved them" then close the original tab`. Browsermate saves the visible images, checks that the text was sent on WhatsApp Web and closes the original tab. Each download, send and close requires approval by default. The text does not include file attachments.
 
 - **Navigate and manage tabs.** Open a URL or search from a blank tab. Open, switch, duplicate, reload or close tabs using their names or numbers.
 - **Interact with pages.** Click links and buttons, open menus, scroll, edit fields, choose dropdown options and toggle controls. Browsermate can use controls as soon as they are visible and enabled.

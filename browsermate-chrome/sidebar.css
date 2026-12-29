@@ -13,7 +13,7 @@
 [hidden] { display:none !important }
 .draft #welcome button, .running #start, #stop:disabled,
 #settings:not([hidden]) ~ #welcome, #install-help:not([hidden]) ~ #welcome,
-.running #welcome, .answered #welcome, .acting #welcome button, .hint:empty { display:none }
+.running #welcome, .answered #welcome, .acting #welcome button:not([data-task]), body:not(.acting) #welcome [data-task], .hint:empty { display:none }
 body { margin:auto; height:100vh; max-width:760px; display:flex; flex-direction:column; overflow-wrap:anywhere; --pad:clamp(12px,4vw,24px) }
 h1,h2,p { margin:0 }
 h1 { font-size:16px; letter-spacing:-.4px; font-weight:600 }

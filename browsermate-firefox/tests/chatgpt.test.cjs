@@ -117,7 +117,7 @@ test("decision timeouts are recoverable while authentication and usage limits st
 
 // Drive the real runtime message handler across multiple user requests.
 // Use a controllable timer so the test need not keep a process alive for a minute.
-function taskSession(warmStatus=false) {
+function taskSession(warmStatus=false, options={}) {
   const ports=[], turns=[], clocks=new Map(), noop={addListener(){}};
   let listener, idle, snapshot=0;
   const browser={
@@ -125,15 +125,16 @@ function taskSession(warmStatus=false) {
       executeScript:async(id,{file,code})=>file?[]:code.includes(".isCurrent(")?[true]:
         [{url:"https://example.test/",id:String(++snapshot),text:"Page ready",controls:[]}]},
     browserAction:{onClicked:noop},
-    storage:{local:{get:async()=>({provider:"chatgpt"}),set:async()=>{}}},
+    storage:{local:{get:async()=>({provider:"chatgpt",enabled:options.enabled}),set:async()=>{}}},
     runtime:{id:"fixture",getURL:path=>"moz-extension://fixture/"+path,
-      onMessage:{addListener(fn){listener=fn}},sendNativeMessage:async()=>({ok:true,value:""}),
+      onMessage:{addListener(fn){listener=fn}},sendNativeMessage:options.keyring || (async()=>({ok:true,value:""})),
       sendMessage:async({state})=>{ if (!state.running && state.turnId && idle) idle(state); },
       connectNative(){
         let receive;
         const port={closed:false,onDisconnect:noop,onMessage:{addListener(fn){receive=fn},removeListener(){receive=null}},
           disconnect(){port.closed=true},
           postMessage(m){
+            if(options.onRequest) return options.onRequest(m,receive);
             if(m.op==="status")return receive({connected:true,reuse:warmStatus && m.reuse,models:[{id:"gpt-6.3-astra",low:true,fast:true,nextAction:true}]});
             if(m.op==="logout")return receive({connected:false});
             assert.equal(m.op,"turn");
@@ -161,6 +162,65 @@ function taskSession(warmStatus=false) {
   }
   return {ports,turns,send,start,clocks};
 }
+test("setup checks send only check operations, even on a cold start, and return only pass or fail",async()=>{
+  for (const pass of [true,false]) {
+    const requests=[];
+    const f=taskSession(false,{
+      keyring:async(name,m)=>{
+        requests.push([name,m]);
+        if(pass)throw new Error("private diagnostic");
+        return {ok:true,value:"private data"};
+      },
+      onRequest(m,receive){
+        requests.push(["codex",m]);
+        receive(pass ? {ok:true,plan:"private data"} : {error:"private diagnostic"});
+      }
+    });
+    const results=await Promise.all(["codex","storage"].map(helper=>
+      f.send("checkSetup",{helper,op:"login",text:"ignored",service:"gemini"})));
+    assert.deepEqual(JSON.parse(JSON.stringify(results)),[{ok:pass},{ok:!pass}]);
+    assert.deepEqual(JSON.parse(JSON.stringify(requests)),[
+      ["codex",{op:"check"}],["org.browsermate.keyring",{op:"check"}]
+    ]);
+    assert.ok(f.ports[0].closed);
+    assert.equal(f.clocks.size,0);
+  }
+});
+test("setup checks preserve a warm task port and the user's selected model",async()=>{
+  const f=taskSession(true,{onRequest(m,receive){
+    if (m.op==="check") return receive({ok:true});
+    return receive({connected:true,reuse:true,models:[{id:"gpt-test"}]});
+  }});
+  await f.send("getState");
+  assert.equal((await f.send("checkSetup",{helper:"codex"})).ok,true);
+  assert.equal(f.ports[0].closed,false);
+  assert.equal(f.ports[1].closed,true);
+  assert.equal((await f.send("getState")).state.gptModel,"gpt-test");
+  await f.send("stop");
+});
+test("paused startup blocks helper checks and Resume rechecks ChatGPT exactly once",async()=>{
+  const f=taskSession(false,{enabled:false});
+  assert.match((await f.send("checkSetup",{helper:"codex"})).error,/paused/);
+  assert.equal((await f.send("getState")).state.gptConnected,false);
+  assert.equal(f.ports.length,0);
+  const {state}=await f.send("setEnabled",{enabled:true});
+  assert.ok(state.gptConnected);
+  assert.equal(f.ports.length,1);
+  assert.equal(f.turns.length,0);
+});
+test("Cancel connection can interrupt the very first ChatGPT status request",async()=>{
+  let entered;
+  const ready=new Promise(resolve=>entered=resolve);
+  const f=taskSession(false,{onRequest:m=>entered(m.op)});
+  const pending=f.send("getState");
+  assert.equal(await ready,"status");
+  assert.ok((await f.send("cancelSignIn")).ok);
+  const {state}=await pending;
+  assert.equal(state.gptNotice,"Connection canceled.");
+  assert.equal(state.gptBusy,false);
+  assert.ok(f.ports[0].closed);
+  assert.equal(f.clocks.size,0);
+});
 test("Turbo can reuse an acknowledged status connection for the first isolated decision",async()=>{
   const f=taskSession(true);
   await f.send("getState");

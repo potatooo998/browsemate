@@ -24,7 +24,7 @@
     <label for="auto-approve">Auto-approve all task actions
       <input type="checkbox" role="switch" id="auto-approve" aria-describedby="approval-hint" disabled>
     </label>
-    <p class="hint" id="approval-hint">Browsermate will act without asking, including playing videos, clicking buttons, submitting forms, making purchases and deleting items. Sharing a screenshot always needs separate approval.</p>
+    <p class="hint" id="approval-hint">Browsermate will act without asking, including playing videos, clicking buttons, submitting forms, making purchases and deleting items. Downloads, WhatsApp sends and tab closures can also run automatically. Screenshot sharing and choosing an unspecified messaging service still require approval.</p>
   </div>
   <section class="task-approvals">
     <label>Voice assistant<input type="checkbox" role="switch" id="voice-enabled" disabled></label>
@@ -55,6 +55,12 @@
       <button type="button" id="gpt-logout" hidden>Sign out</button>
       <button type="button" id="gpt-refresh">Refresh</button>
     </div>
+    <details id="gpt-setup">
+      <summary>Set up ChatGPT through Codex</summary>
+      <p class="hint">Install <a href="https://developers.openai.com/codex/cli/" target="_blank" rel="noreferrer">Codex CLI ↗</a> and Python 3. Complete setup once in the extracted Firefox folder, then click Refresh.</p>
+      <p class="hint">Windows<br>Double-click <code>setup-windows.cmd</code> to check Codex and set up saved logins.</p>
+      <p class="hint">Linux<br><code>python3 -I native/chatgpt.py --install</code></p>
+    </details>
     <div id="gpt-picker" hidden>
       <label for="gpt-model">GPT model</label>
       <select id="gpt-model"></select>
@@ -90,6 +96,14 @@
     <div class="row"><button id="router-save" type="button" class="primary">Use this model</button><button id="router-refresh" type="button">Refresh list</button></div>
     <p class="hint">Browsermate suggests a $1 limit and no expiry for this connection. Review both during sign-in. Disconnect removes the local key. <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">Manage or revoke OpenRouter keys</a></p>
   </div>
+  <section id="local-setup">
+    <button type="button" class="small" id="check-setup" aria-describedby="check-hint">Check local setup</button>
+    <p class="hint" id="check-hint">Checks Codex and tests storage with a temporary credential. Sends no prompts or page content.</p>
+    <div role="status" aria-live="polite">
+      <p class="hint" id="check-codex"></p>
+      <p class="hint" id="check-storage"></p>
+    </div>
+  </section>
   <p id="version" class="hint"></p>
 </section>
 <p id="page-hint" class="hint" role="status" hidden></p>
@@ -100,6 +114,9 @@
   <button data-prompt="Summarize this page in a few bullet points."><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h10M5 20h6"/></svg>Summarize this page</button>
   <button data-prompt="Explain the main ideas on this page in simple terms."><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4"/></svg>Explain the key ideas</button>
   <button data-prompt="Find information on this page about "><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg>Find something</button>
+  <button data-task data-prompt="Download the largest image"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download the largest image</button>
+  <button data-task data-prompt="WhatsApp "><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z M7 9h10M7 13h6"/></svg>Message someone on WhatsApp</button>
+  <button data-task data-prompt="Download the first image then close this tab"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18v14H3zM3 10h18m-7 3 4 4m0-4-4 4"/></svg>Save the first image and close this tab</button>
 </section>
 <section id="chat-history" hidden aria-label="Conversation">
   <div class="history-controls"><p class="hint">This Firefox session</p><button id="clear-history" class="small" type="button">Clear history</button></div>

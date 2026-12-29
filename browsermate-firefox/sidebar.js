@@ -30,7 +30,7 @@
     feedback();
   }
   let voice;
-  let savingSetting = false;
+  let savingSetting = false, checkingSetup = false;
   function controls() {
     const busy = savingSetting || currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy || !!currentState?.gptBusy;
     const paused = currentState?.enabled === false;
@@ -49,6 +49,7 @@
     $("turbo").disabled = !connected || busy;
     $("auto-approve").disabled = !connected || busy;
     $("provider").disabled = !connected || busy;
+    $("check-setup").disabled = !connected || busy || paused || checkingSetup;
     $("router-save").disabled = !connected || busy || paused || !$("router-model").value;
     $("router-refresh").disabled = !connected || busy || paused || catalogLoading || !currentState?.routerConnected;
     $("router-signin").textContent = currentState?.routerConnected ? "Reconnect" : "Sign in to OpenRouter";
@@ -135,6 +136,8 @@
     $("connection-note").hidden = state.provider === "chatgpt";
     $("gpt-settings").hidden = state.provider !== "chatgpt";
     $("gpt-status").textContent = state.gptNotice || "Sign in to use GPT models through Codex.";
+    $("gpt-setup").hidden = !!state.gptConnected;
+    if (state.gptNotice?.startsWith("ChatGPT helper unavailable")) $("gpt-setup").open = true;
     $("gpt-login").hidden = !!state.gptConnected;
     $("gpt-logout").hidden = $("gpt-picker").hidden = !state.gptConnected;
     const picker = $("gpt-model");
@@ -148,11 +151,11 @@
     }
     const storage = state.keyring?.[state.provider];
     $("connection-note").textContent = storage === "saved" ?
-      "Saved in your Linux keyring until you disconnect." :
+      "Saved in your system credential store until you disconnect." :
       storage === "retry" ? "Key removal incomplete. Retry Disconnect." :
-      storage === "session" ? "Keyring unavailable. This login is only in memory. Unlock the keyring and save again." :
-      storage === "unavailable" ? "Desktop keyring unavailable. Check the helper or unlock your keyring, then reload Browsermate." :
-      "This connection will be saved in your Linux keyring.";
+      storage === "session" ? "This login lasts for this session. Check the credential helper and reconnect to save it." :
+      storage === "unavailable" ? "Session only. To save logins, run setup-windows.cmd on Windows or install the Linux keyring helper, then reload Browsermate." :
+      "This connection will be saved in your system credential store.";
     $("gemini-settings").hidden = state.provider !== "gemini";
     $("router-settings").hidden = state.provider !== "openrouter";
     if (changedModel && !catalogChanged && !changedProvider) renderCatalog(state.routerModel);
@@ -280,7 +283,7 @@
   }
   for (const suggestion of document.querySelectorAll("[data-prompt]")) {
     suggestion.onclick = () => {
-      setMode("answer");
+      setMode(suggestion.hasAttribute("data-task") ? "act" : "answer");
       const task = $("task");
       task.value = suggestion.dataset.prompt;
       task.oninput();
@@ -395,6 +398,37 @@
   }
   setInterval(refreshVisibleCatalog, 30000);
   document.addEventListener("visibilitychange", refreshVisibleCatalog);
+  $("check-setup").onclick = async () => {
+    if ($("check-setup").disabled) return;
+    checkingSetup = true;
+    controls();
+    const setup = $("local-setup");
+    const main = document.querySelector("main");
+    async function check(helper, label, success, failure) {
+      const output = $("check-" + helper);
+      output.textContent = label + " · Checking…";
+      let message;
+      try {
+        const result = await send({type:"checkSetup", helper}, 30000);
+        message = result.ok ? success : failure;
+      } catch {
+        message = "Check incomplete. Try again when Browsermate is ready.";
+      }
+      // Follow expanding results only while the user is still viewing them.
+      const follow = !$("settings").hidden && setup.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1;
+      output.textContent = label + " · " + message;
+      if (follow) setup.scrollIntoView({block:"end"});
+    }
+    const checks = [
+      check("codex", "ChatGPT", "Codex responded. Sign-in is checked separately.",
+        "Couldn’t reach Codex. Check the CLI and run ChatGPT setup again."),
+      check("storage", "Gemini and OpenRouter", "Credential storage passed.",
+        "Couldn’t verify storage. Unlock your credential store or rerun setup to save logins.")
+    ];
+    setup.scrollIntoView({block:"nearest"});
+    try { await Promise.all(checks); }
+    finally { checkingSetup = false; controls(); }
+  };
   $("provider").onchange = async () => {
     try {
       const result=await send({type:"setProvider",provider:$("provider").value},35000);
@@ -473,7 +507,7 @@
   $("power").onclick = async () => {
     if (!connected || pendingToggle) return;
     pendingToggle = true; controls();
-    try { render((await send({type: "setEnabled", enabled: currentState?.enabled === false})).state); }
+    try { render((await send({type: "setEnabled", enabled: currentState?.enabled === false}, 35000)).state); }
     catch (error) { report(error); }
     finally { pendingToggle = false; controls(); }
   };

@@ -15,7 +15,7 @@ function withCredential(service, operation) {
 async function keyring(service, op, value) {
   try {
     const reply = await browser.runtime.sendNativeMessage("org.browsermate.keyring",
-      op === "save" ? {service,op,value} : {service,op});
+      op === "check" ? {op} : op === "save" ? {service,op,value} : {service,op});
     if (reply?.ok && (op !== "read" || typeof reply.value === "string")) return reply;
   } catch { /* No native error text or request data in diagnostics. */ }
   return null;
@@ -34,10 +34,15 @@ async function saveCredential(service, value) {
   state.keyring[service] = saved ? "saved" : "session";
 }
 async function removeCredential(service) {
+  const sessionOnly = state.keyring[service] === "session";
   const removed = await keyring(service, "remove");
+  if (!removed && sessionOnly) {
+    state.keyring[service] = "unavailable";
+    return;
+  }
   if (!removed) {
     state.keyring[service] = "retry";
-    throw new Error("Could not confirm deletion from the desktop keyring. Unlock the keyring and retry Disconnect.");
+    throw new Error("Could not confirm deletion from the system credential store. Check the helper and retry Disconnect.");
   }
   state.keyring[service] = "empty";
 }
@@ -246,17 +251,19 @@ async function activeTab(job, polling = false) {
   return checkedPage(job, await selectedTab(job), polling);
 }
 async function openTaskTab(job, request) {
-  const url = request.url && policy.safeURL(request.url);
-  if (job.reviewAll) await approve(job, {action:"Open a new tab", text:url || "New tab"});
+  const url = request.url ? policy.safeURL(request.url) : policy.NEW_TAB_URL;
+  if (job.reviewAll) await approve(job, {action:"Open a new tab", text:url});
   await selectedTab(job);
   // Create inactive so onActivated can never fire before we know the ID.
   markAction(job);
   const created = await browser.tabs.create({
-    windowId:job.windowId, active:false, ...(url ? {url} : request.task ? {url:"about:blank"} : {})
+    windowId:job.windowId, active:false, url
   });
   await selectedTab(job);
   job.tabId = created.id;
-  job.blank = !url;
+  // A task without a specific destination may start reasoning while Google
+  // commits. checkedPage never injects into the transient blank document.
+  job.blank = !request.url;
   await browser.tabs.update(job.tabId, {active:true});
   let tab = await selectedTab(job);
   log("Opened a new tab");
@@ -264,14 +271,14 @@ async function openTaskTab(job, request) {
     // Firefox may still show the initial about:blank after activation.
     // Observe the commit without injecting anything or retrying creation.
     const pending = () => !tab.url || policy.blankTab(tab.url) || !!tab.pendingUrl;
-    for (let i=0; url && pending() && i<12; i++) {
+    for (let i=0; pending() && i<12; i++) {
       await waitForPage(job,i<4 ? 40 : 150);
       tab = await selectedTab(job);
     }
-    state.answer = !url ? "Opened a new tab." : pending() ? "Opened a new tab. Still waiting for " + url :
+    state.answer = pending() ? "Opened a new tab. Still waiting for " + url :
       tab.url === url ? "Opened " + url + " in a new tab." : "Opened a new tab. The destination redirected.";
     state.status = "New tab opened";
-    return;
+    return !pending();
   }
   job.task = request.task;
   job.history.push({action:"new_tab",result:"New tab opened and selected. Continue the remaining task here."});
@@ -520,7 +527,7 @@ async function askForReply(job,question,page) {
       /\b(?:blocked playback|blocked automatic|couldn’t verify|hasn’t changed|buffering|click play on|unconfirmed)\b/i.test(question)) return;
   const tab = await selectedTab(job);
   if (tab.pendingUrl || page && page.url !== tab.url) return;
-  const id = job.id + "/reply/" + (job.replies.length+1);
+  const id = job.id + "/reply/" + (job.section ? job.section+"/" : "") + (job.replies.length+1);
   const activity = state.log;
   reportTiming(job);
   const previous = setPhase(job,"review");
@@ -530,7 +537,7 @@ async function askForReply(job,question,page) {
     state.running = false;
     state.answer = question;
     state.taskNotice = "";
-    state.taskHelp = {title:"I need your help",reason:question,replyId:id,edit:job.mode === "act"};
+    state.taskHelp = {title:"I need your help",reason:question,replyId:id,edit:job.mode === "act" && !job.section};
     update("Waiting for your input");
   });
   check(job);
@@ -584,6 +591,20 @@ function stop(message = "Stopped. Requests already sent may still consume quota.
   }
   starting = null; run = null; state.taskNotice = ""; state.running = false; state.pending = null; update(!state.enabled ? PAUSED : message);
 }
+function taskOptions(message,follow,tabRequest,command) {
+  const taskMode = message.mode === "act";
+  const youtube = taskMode && policy.youtubePlayRequest(follow);
+  const quick = taskMode && policy.quickTask(follow);
+  const leading = taskMode && state.turbo && message.deep && !message.voice && !youtube && policy.leadingCommands(follow);
+  const turbo = !!(state.turbo && taskMode && (quick || leading || !message.deep && !message.voice));
+  // Start the requested navigation at tab creation. Still verify a follow-up
+  // task against the committed document before declaring success.
+  if (tabRequest?.task && !command && (youtube || turbo && (quick || leading))) {
+    const first = youtube ? youtube.url : policy.routine(policy.turboGoals(follow)?.[0] || follow)?.destination;
+    if (first) tabRequest.url = policy.safeURL(first);
+  }
+  return {turbo,quick,leading,youtube};
+}
 async function start(message) {
   await settingsReady;
   if (!state.enabled) throw new Error(PAUSED);
@@ -597,17 +618,7 @@ async function start(message) {
   if (!task || task.length > 12000) throw new Error("Enter a task or question of up to 12,000 characters.");
   const {tabRequest,switchFirst,follow,command,local} = policy.taskRequest(message.mode, task);
   if (tabRequest?.url) policy.safeURL(tabRequest.url);
-  const taskMode = message.mode === "act";
-  const youtube = taskMode && policy.youtubePlayRequest(follow);
-  const quick = taskMode && policy.quickTask(follow);
-  const leading = taskMode && state.turbo && message.deep && !message.voice && !youtube && policy.leadingCommands(follow);
-  const turbo = !!(state.turbo && taskMode && (quick || leading || !message.deep && !message.voice));
-  // Start the requested navigation at tab creation. Still verify a follow-up
-  // task against the committed document before declaring success.
-  if (tabRequest?.task && !command && (youtube || turbo && (quick || leading))) {
-    const first = youtube ? youtube.url : policy.routine(policy.turboGoals(follow)?.[0] || follow)?.destination;
-    if (first) tabRequest.url = policy.safeURL(first);
-  }
+  const {turbo,quick,leading,youtube} = taskOptions(message,follow,tabRequest,command);
   const localOnly = (gpt ? !state.gptConnected || !model : !key || !model) && policy.localCandidate(message.mode,follow,{turbo,voice:message.voice,deep:message.deep});
   if (!local && !localOnly && gpt) {
     if (!state.gptConnected) throw new Error("Sign in to ChatGPT in Settings first.");
@@ -831,6 +842,7 @@ async function youtubeTask(job, request) {
 }
 
 function stepLabel(job) {
+  if (job.section) return "Step "+job.section+" of "+job.total;
   return job.steps?.length ? `Step ${job.completed.length+1} of ${job.steps.length}` : "Task";
 }
 const MAX_STEP_RETRIES = 7;
@@ -928,6 +940,8 @@ function taskHelp(job, error) {
   const status = Number(error.diagnostic?.code) || error.diagnostic?.http_status || error.httpStatus;
   let reason = stepError(job,error);
   let next = "Check the page and edit the request to describe what’s left.";
+  if (job.pendingAction?.action === "download")
+    return {title:"Check Downloads",reason,next:"Check the browser’s Downloads list before starting another copy.",edit:false};
   if (job.pendingAction || /send status is uncertain|before trying again.*did not resend/i.test(reason)) {
     return {title:"Please check the result", reason,
       next:"The action may have gone through. Check the page before doing anything else. Browsermate didn’t repeat it.", edit:false};
@@ -1530,11 +1544,11 @@ async function nextDecision(job,step,limit,multi) {
   }
 }
 async function processJob(job) {
-  try {
+  async function runSection(job) {
     if (job.tabRequest) {
-      await timed(job,"action",() => openTaskTab(job,job.tabRequest));
+      const opened = await timed(job,"action",() => openTaskTab(job,job.tabRequest));
       check(job);
-      if (!job.tabRequest.task) { job.timing.local++; return; }
+      if (!job.tabRequest.task) { job.timing.local++; return opened; }
     }
     if (job.switchFirst) {
       const result = await timed(job,"action",() => BrowsermateCommands.tabCommand(job,browser.tabs,job.switchFirst));
@@ -1544,17 +1558,19 @@ async function processJob(job) {
       job.timing.local++;
       job.history.push({action:"switch_tab",result:"Switched to the requested tab."});
     }
-    if (job.command?.kind === "clarify") {
+    if (job.command) {
       job.completed = [];
       job.retries = 0;
+    }
+    if (job.command?.kind === "clarify") {
       const reply = await askForReply(job,"Who should I message on WhatsApp? Reply with one contact and the exact message, like Alex: See you at 6.");
       const command = reply && policy.browserRequest("act","WhatsApp " + reply);
-      if (command?.kind === "whatsapp") job.command = command;
+      if (command?.kind === "whatsapp") job.command = {...command,confirmService:job.command.confirmService};
     }
     if (job.command) {
-      await timed(job,"action",() => BrowsermateCommands.run(job,browser.tabs));
-      if (state.status.startsWith("Finished")) job.timing.local++;
-      return;
+      const confirmed = await timed(job,"action",() => BrowsermateCommands.run(job,browser.tabs));
+      if (confirmed) job.timing.local++;
+      return confirmed;
     }
     if (job.provider === "chatgpt" && job.mode === "act") job.gptSession = state.turbo ? warmGPT : {};
     const youtube = job.youtube;
@@ -1589,7 +1605,7 @@ async function processJob(job) {
         state.answer = result.answer || result;
         state.taskNotice = "";
         state.status = result.answer ? "Playing video" : "Waiting for your input";
-        return;
+        return !!result.answer;
       }
       log("Checking the YouTube page for another way to start playback.");
     }
@@ -1598,7 +1614,7 @@ async function processJob(job) {
     let lastAction = "", repetitions = 0, extended = false;
     const observed = new Set();
     let progress = false;
-    const consequential = new Map();
+    const consequential = job.consequential || new Map();
     const dispatchedGoals = new Map();
     while (step <= limit) {
       check(job);
@@ -1815,6 +1831,46 @@ async function processJob(job) {
     if (!state.answer && job.mode==="act") throw new Error("The task ended without a verified result. Check Activity.");
     state.taskNotice = "";
     state.status = `Finished · ${((performance.now() - job.started) / 1000).toFixed(1)}s`;
+    return true;
+  }
+  try {
+    if (job.command?.kind !== "sequence") return await runSection(job);
+    // Only the user's original clauses can become browser commands. A page
+    // decision sees its own instruction, never another step's message or replies.
+    const initial = job, sections = job.command.sections, results = [];
+    const original = await selectedTab(job);
+    // Resolve numbered targets before any close can renumber the window.
+    const numberedTabs = sections.some(s=>s.command?.number !== undefined)
+      ? await browser.tabs.query({windowId:job.windowId}) : null;
+    const consequential = new Map();
+    for (let i=0; i<sections.length; i++) {
+      check(job);
+      const {task,command,tabRequest} = sections[i];
+      const active = await selectedTab(job);
+      if (job.closedActive && !tabRequest && !["switch","whatsapp","openWhatsApp","clarify"].includes(command?.kind)
+          && !(command?.kind==="close" && (command.name || command.number))) {
+        throw new Error("The active tab was closed. Select the next tab explicitly before continuing.");
+      }
+      if (job.gptSession && job.gptSession !== warmGPT) BrowsermateGPT.closeSession(job.gptSession);
+      job = run = {...initial, task,command,tabRequest,original,numberedTabs,consequential,tabId:active.id,blank:policy.blankStart(active),
+        ...taskOptions(initial,tabRequest?.task || task,tabRequest,command),
+        replies:[],history:[],completed:[],approvalNumber:job.approvalNumber,section:i+1,total:sections.length};
+      job.onAction = () => markAction(job);
+      state.answer = "";
+      state.taskNotice = "";
+      state.replies = [];
+      update(stepLabel(job));
+      const confirmed = await runSection(job);
+      check(job);
+      if (!confirmed && state.status === "Waiting for your input") return;
+      if (!confirmed || job.pendingAction || !state.answer)
+        throw new Error("This step is still unconfirmed. Check the tab before continuing.");
+      state.status = stepLabel(job)+" complete";
+      results.push(state.answer);
+      log(stepLabel(job)+" · "+state.answer.slice(0,250));
+    }
+    state.answer = results.map((text,i)=>(i+1)+". "+text).join("\n");
+    state.status = "Finished · "+results.length+" steps · "+((performance.now()-job.started)/1000).toFixed(1)+"s";
   } catch (error) {
     if (run !== job) return;
     state.error = true;
@@ -1826,12 +1882,16 @@ async function processJob(job) {
       state.status = `${stepLabel(job)} · ${summary}`;
       state.taskNotice = state.status + "\n" + stepError(job,error);
       state.taskHelp = taskHelp(job,error);
+      if (job.section) {
+        state.taskHelp.edit = false;
+        if (!state.taskHelp.title.includes(stepLabel(job).toLowerCase())) state.taskHelp.title = stepLabel(job)+" · "+state.taskHelp.title;
+      }
       state.log = [...state.log,state.taskNotice].slice(-25);
       state.lastError.automatic_retry = retries > 0;
       state.lastError.step_retries = retries;
       if (job.pendingAction) {
         state.lastError.verification_pending = true;
-        state.taskNotice += "\nCheck the page before trying the action again. Browsermate did not repeat it.";
+        state.taskNotice += job.pendingAction.action==="download" ? "\nCheck Downloads before trying again." : "\nCheck the page before trying the action again. Browsermate did not repeat it.";
       }
     } else {
       state.status = error.name === "AbortError" ? "Request stopped or timed out. No further actions will run." : error.message;
@@ -1843,7 +1903,7 @@ async function processJob(job) {
       reportTiming(job);
       if (job.mode === "act" && !state.error && state.status === "Waiting for your input") {
         state.taskHelp = {title:"I need your help",reason:state.answer,
-          edit:!job.pendingAction && (!job.screenshotOffered || !!job.remaining || !job.history.length),
+          edit:!job.section && !job.pendingAction && (!job.screenshotOffered || !!job.remaining || !job.history.length),
           remaining:job.remaining};
       }
       if (!state.error && state.answer) {
@@ -1861,9 +1921,31 @@ browser.runtime.onMessage.addListener((message, sender) => {
   if (sender.id !== browser.runtime.id || sender.url !== browser.runtime.getURL("sidebar.html") || message.event) return;
   return (async () => {
     await settingsReady;
+    // A setup check can be the first message. Skip credential restoration
+    // and never forward native replies, account data or errors to the panel.
+    if (message.type === "checkSetup") {
+      if (!state.enabled) return {error:PAUSED};
+      if (run || starting || routerAttempt || gptAttempt) return {error:"Finish the current operation first."};
+      if (message.helper === "codex") {
+        const reply = await BrowsermateGPT.request({op:"check"}).catch(() => null);
+        return {ok:reply?.ok === true};
+      }
+      if (message.helper === "storage") {
+        const reply = await keyring(undefined, "check");
+        return {ok:reply?.ok === true};
+      }
+      return {error:"Unknown helper."};
+    }
+    if (message.type === "cancelSignIn") {
+      gptAttempt?.abort();
+      routerAttempt?.abort();
+      return {ok:true,state};
+    }
+    const checkingAccount = message.type === "chatgpt" && message.op !== "model";
     restoring ||= Promise.all([
       restoreConnections(),
-      state.provider === "chatgpt" && state.enabled && syncChatGPT("status").catch(()=>{})
+      state.provider === "chatgpt" && state.enabled && !checkingAccount &&
+        !["setProvider", "setEnabled"].includes(message.type) && syncChatGPT("status").catch(()=>{})
     ]).then(() => {
       if (state.routerConnected || state.hasKey) state.status = connectionStatus();
     });
@@ -1893,6 +1975,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (message.type === "setEnabled") {
       state.enabled = message.enabled === true;
       if (!state.enabled) { gptAttempt?.abort(); routerAttempt?.abort(); resetCatalog(); stop(PAUSED); }
+      else if (state.provider === "chatgpt") await syncChatGPT("status").catch(()=>{});
       else update("Browsermate is on. Ready when you are.");
       await browser.storage.local.set({enabled: state.enabled});
       return {ok: true, state};
@@ -1971,7 +2054,6 @@ browser.runtime.onMessage.addListener((message, sender) => {
       } finally {clearTimeout(timeout);routerAttempt = null; state.routerBusy = false; publish();}
       return {ok:true,state};
     }
-    if (message.type === "cancelSignIn") {gptAttempt?.abort();routerAttempt?.abort();return {ok:true,state};}
     if (message.type === "routerCancel") { routerAttempt?.abort(); return {ok:true,state}; }
     if (message.type === "routerSignOut") {
       if (run || starting) throw new Error("Stop the current task before signing out.");

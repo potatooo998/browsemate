@@ -24,7 +24,7 @@ For a single helper, open PowerShell in the extracted folder. Run `py -3 -I nati
 
 ## Connect your ChatGPT account
 
-Chrome 0.1.47 supports ChatGPT through the local Codex CLI. If you already load the source folder, click **Reload** on Browsermate in `chrome://extensions` and reopen the panel.
+Chrome 0.1.49 supports ChatGPT through the local Codex CLI. If you already load the source folder, click **Reload** on Browsermate in `chrome://extensions` and reopen the panel.
 
 1. Install [Codex CLI](https://developers.openai.com/codex/cli/) and Python 3. Open a terminal in the extracted Chrome folder. Check that `codex --version` works. On Windows, use the Windows versions of Python and Codex from PowerShell.
 2. Run the one-time helper installer for your system. On **Windows** use the setup above. On **macOS or Linux** use `python3 -I native/chatgpt.py --install`. Repeat if you move Python or Codex. The helper registers for extension ID `dbdnlbjmcpokfgciinpmpbcikhmkmldk`.
@@ -37,11 +37,11 @@ The helper keeps its own Codex sign-in on disk. Chrome and Chromium profiles und
 
 ## Faster tasks and replies
 
-**Upgrading to 0.1.47 on Windows** — Close the panel, extract the new build into your existing extension folder and run `setup-windows.cmd` again. Click **Reload** in `chrome://extensions` and use **Settings → Check local setup**. Setup updates the installed helper without replacing your Codex sign-in.
+**Upgrading to 0.1.49 on Windows** — Close the panel, extract the new build into your existing extension folder and run `setup-windows.cmd` again. Click **Reload** in `chrome://extensions` and use **Settings → Check local setup**. Setup updates the installed helper without replacing your Codex sign-in.
 
 Chrome restores the selected provider on demand. Standalone tab commands can run without starting a provider helper. With **Turbo** enabled, questions and tasks on the same GPT model can share a Codex process for up to 60 idle seconds. Each request checks the account and starts a fresh isolated thread. Windows now reads Codex replies as they arrive.
 
-In **Do a task**, say or type `Open a new tab` to open Google. You can also name an address or a search. Browsermate opens recognized destinations directly. This applies to Browsermate commands only. Your browser’s own New Tab button and keyboard shortcut stay unchanged.
+In regular windows, **+**, **Ctrl+T** (**Command+T** on Mac) and the Browsermate command `Open a new tab` open [Google](https://www.google.com/). If the browser asks about the new tab page, accept the change to keep Google. Opening a link or asking for a specific website still takes you directly there. Opening a new tab makes no AI request.
 
 Try `Open new tab and search for ilayaraja songs and play one`. Browsermate searches YouTube, checks visible titles for a match, skips sponsored results and verifies playback. A clear match needs no AI call. For ambiguous titles, Browsermate can ask the selected model to choose from the visible results or ask you for a title. Ads, sign-in, consent prompts and browser playback restrictions can delay playback or require your help.
 
@@ -104,9 +104,23 @@ OpenRouter lists compatible free options. Free Router may choose a different pro
 
 On a LeetCode problem, keep the statement and starter visible. Browsermate can update a single accessible Monaco editor after review by default. Always inspect generated code and test results. The editor may be inaccessible on some layouts. Browsermate also supports the existing video and YouTube commands. Third-party sites can change their interfaces or block automated interactions.
 
-## Tab commands and WhatsApp Web (0.1.35)
+## Combine image downloads, messages and tab commands
 
-In **Do a task**, try “Open a new tab”, “Close this tab”, “Close tab 3”, “Switch to the YouTube tab”, “Next tab”, “Duplicate this tab” or “Reload this page”. Tab numbers start at 1 in the current window. Closing a tab requires approval by default. Closing the last tab opens a blank replacement to keep the window available. To continue on another tab, try “Switch to tab 2 then click Details”.
+Reload the extension and accept the new **Downloads** permission if prompted. **Do a task** can run several explicit instructions in order. Separate them with “then” or use a numbered list. Use double quotes around message text, especially if it contains another command.
+
+- `Download the first two images then close this tab`
+- `Switch to tab 2 then download the largest image`
+- `Download the image labeled "Blue lake" then WhatsApp Alex: "Saved it" then close the original tab`
+
+The last example sends a text through WhatsApp Web. It does not attach a file. For a command like `Text Alex: "Saved it"`, Browsermate asks whether to use WhatsApp Web first. Browsermate has no phone SMS access. Sign in on WhatsApp Web yourself. If two contacts share a name, choose the intended conversation on the site before continuing.
+
+**Download images** selects loaded, visible images in the main page in document order. You can choose by number, label or largest pixel area. Browsermate can save up to ten at a time and gives each file a unique name. Open the original first if you want the full resolution of a thumbnail. Hidden images, protected pages, SVG files and some sites that restrict access are unsupported.
+
+The Downloads permission lets Browsermate start downloads and check their status. It checks only IDs returned for the requested files. The tab and website permissions cover switching tabs and interacting with WhatsApp Web. Browsermate asks before each download, send and close by default. Stop prevents the remaining steps. A file already downloading can finish in the browser. If a step fails, check **Activity** for completed steps before repeating anything.
+
+## Tab commands and WhatsApp Web
+
+In **Do a task**, try “Open a new tab”, “Close this tab”, “Close tab 3”, “Switch to the YouTube tab”, “Next tab”, “Duplicate this tab” or “Reload this page”. Tab numbers start at 1 in the current window. Closing a tab requires approval by default. Closing the last tab opens Google to keep the window available. To continue on another tab, try “Switch to tab 2 then click Details”.
 
 For WhatsApp Web, use one exact contact name and a message. For example, type **WhatsApp Jane Doe: I’ll be there at 6!** or **Text Jane Doe on WhatsApp saying "On my way!"**. Browsermate opens WhatsApp Web or selects its tab in the current window. Sign in on the website if needed. Browsermate looks for a matching chat, checks the header, preserves existing drafts and verifies the text in the composer. By default it shows the recipient and draft for approval. Auto-approve skips this prompt. Declining leaves the unsent draft available for review.
 

@@ -13,7 +13,7 @@
 [hidden] { display:none !important }
 .draft #welcome button, .running #start, #stop:disabled,
 #settings:not([hidden]) ~ #welcome, #install-help:not([hidden]) ~ #welcome,
-.running #welcome, .answered #welcome, .acting #welcome button, .hint:empty { display:none }
+.running #welcome, .answered #welcome, .acting #welcome button:not([data-task]), body:not(.acting) #welcome [data-task], .hint:empty { display:none }
 body { margin:auto; height:100vh; max-width:760px; display:flex; flex-direction:column; overflow-wrap:anywhere; --pad:clamp(12px,4vw,24px) }
 h1,h2,p { margin:0 }
 h1 { font-size:16px; letter-spacing:-.4px; font-weight:600 }
@@ -39,17 +39,20 @@ header,.result-heading,.history-controls { justify-content:space-between; flex-w
 header { padding:12px var(--pad); border-bottom:1px solid #2a2a2a }
 #settings-toggle { padding:7px; border-color:transparent }
 #settings-toggle svg { width:21px; height:21px }
-#feedback { padding:9px var(--pad); color:var(--muted); font-size:12px; max-height:16vh; overflow:auto }
-#feedback::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; margin:0 8px 2px 0 }
+#feedback { display:flex; gap:8px; padding:9px var(--pad); color:var(--muted); font-size:12px; max-height:16vh; overflow:auto }
+#feedback::before { content:""; flex:none; width:6px; height:6px; border-radius:50%; background:currentColor; margin-top:.52em }
 #feedback.error { color:white; background:#303030 }
 .error::before { outline:2px solid #888; outline-offset:2px }
 main { flex:1; overflow:auto; padding:0 var(--pad); display:flex; flex-direction:column }
 main > * { flex:none; margin-block:8px }
-#welcome { width:100%; max-width:320px; margin:auto; padding:18px 0; text-align:center }
-#welcome > svg { width:40px; height:40px; stroke-width:1.3 }
-#welcome h2 { font-size:clamp(24px,7vw,30px); letter-spacing:-1px; margin:8px 0 22px }
-#welcome button { width:100%; margin-top:8px; padding:13px 15px; border-radius:15px; gap:12px; text-align:left; font-weight:400 }
-#welcome button::after { content:"↗"; margin-left:auto; font-size:16px; color:#aaa }
+#welcome { width:100%; max-width:440px; margin:auto; padding:18px 0; text-align:center }
+#welcome > svg { display:block; margin-inline:auto; width:40px; height:40px; stroke-width:1.3 }
+#welcome h2 {
+  width:fit-content; margin:8px auto 22px; text-align:center;
+  font-size:clamp(24px,7vw,30px); letter-spacing:-1px;
+}
+#welcome button { display:grid; grid-template-columns:18px minmax(0,1fr) auto; width:100%; margin-top:8px; padding:13px 15px; border-radius:15px; gap:12px; text-align:left; font-weight:400 }
+#welcome button::after { content:"↗"; font-size:16px; color:#aaa }
 #welcome button svg { color:#ccc }
 .hint,a,summary { font-size:12px; color:var(--muted) }
 a { color:#eee; text-underline-offset:3px }
@@ -58,6 +61,8 @@ select,input:not([type=checkbox]),textarea,pre {
   width:100%; padding:10px; border:1px solid var(--line); border-radius:12px; background:var(--surface);
 }
 #settings p,#install-help p,#approval p,#error-details p { margin:10px 0 }
+#local-setup { border-top:1px solid var(--line); margin-top:16px; padding-top:14px }
+#local-setup [role=status] p { color:inherit }
 .row { flex-wrap:wrap; margin:14px 0 }
 .row button { flex:auto }
 #router-signin { background:white; color:#151515 }
@@ -103,7 +108,7 @@ ol { padding-left:20px }
 body { max-width:none; overflow:hidden; --pad:clamp(10px,3.7vw,22px) }
 main { min-height:0; overscroll-behavior:contain; overflow-anchor:none }
 main > *, .composer > * { width:100%; min-width:0; max-width:800px; margin-inline:auto }
-#welcome { max-width:440px }
+#page-hint { max-width:440px; text-align:center; text-wrap:balance }
 header { padding-block:9px }
 #feedback { padding-block:6px }
 #result,#chat-history,#chat-entries { margin-block:0 }
@@ -129,6 +134,19 @@ header { padding-block:9px }
 @media(max-width:285px) {
   .brand img { display:none }
   .mode button { font-size:12px }
+  #welcome button { padding-inline:10px; gap:7px }
+  #settings .task-approvals label { text-wrap:balance }
+}
+@media(max-width:250px) {
+  #welcome button { font-size:12px }
+  .mode button { padding-inline:2px }
+  .header-actions { gap:0 }
+  #power { padding-inline:7px }
+}
+@media(max-height:660px) {
+  #welcome { padding-block:6px }
+  #welcome h2 { margin-block:4px 8px }
+  #welcome button { padding-block:9px }
 }
 @media(max-height:680px) {
   #shortcut { display:none }

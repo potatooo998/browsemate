@@ -23,3 +23,9 @@ __pycache__/
 
 # Desktop metadata
 .DS_Store
+
+# Keep only the two builds linked in README.md. Update both exceptions on release.
+/Browsermate-Chrome-*.zip
+/Browsermate-Firefox-*.zip
+!/Browsermate-Chrome-0.1.49.zip
+!/Browsermate-Firefox-0.1.49.zip

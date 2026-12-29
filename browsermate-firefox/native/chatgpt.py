@@ -1,5 +1,4 @@
-#!/usr/bin/python3 -I
-"""Firefox native host for the official Codex app server. Reuse one process for isolated task decisions."""
+"""Browsermate native host for the official Codex app server."""
 import json
 import os
 from pathlib import Path
@@ -13,10 +12,16 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
+# Both the installer and the registered host run with Python isolated mode.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import browsermate_host as native
+
 HOST = "org.browsermate.chatgpt"
-EXTENSION = "browsermate@local.invalid"
-BASE = Path.home() / ".local/lib/browsermate"
-PROFILE = Path.home() / ".local/share/browsermate/chatgpt"
+BASE = native.BASE
+if sys.platform in ("win32", "darwin"):
+    PROFILE = BASE.parent / "ChatGPT"
+else:
+    PROFILE = Path.home() / ".local/share" / BASE.name / "chatgpt"
 
 
 class Problem(Exception):
@@ -24,23 +29,28 @@ class Problem(Exception):
 
 
 def install():
-    codex = shutil.which("codex")
-    if not codex:
+    executable = shutil.which("codex")
+    if not executable and sys.platform == "win32":
+        # Explorer may still have the PATH from before the CLI installation.
+        for path in (Path.home() / ".local/bin/codex.exe", Path(os.environ["APPDATA"]) / "npm/codex.cmd"):
+            if path.is_file():
+                executable = str(path)
+                break
+    if not executable:
         raise SystemExit("Install Codex CLI first, then rerun this installer.")
-    hosts = Path.home() / ".mozilla/native-messaging-hosts"
-    for directory in (BASE, hosts):
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    script = BASE / "chatgpt.py"
-    config = dict(name=HOST, description="Browsermate ChatGPT via Codex",
-                  path=str(script), type="stdio", allowed_extensions=[EXTENSION])
-    for path, data, mode in [(BASE / "codex-path", os.fsencode(codex), 0o600),
-                             (script, Path(__file__).read_bytes(), 0o700),
-                             (hosts / (HOST + ".json"), json.dumps(config).encode(), 0o600)]:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-            temp.write(data)
-            os.fchmod(temp.fileno(), mode)
-        os.replace(temp.name, path)
-    print("Installed the Browsermate ChatGPT helper for Firefox.")
+    codex = Path(executable).absolute()
+    command = [str(codex)]
+    if sys.platform == "win32" and codex.suffix.lower() != ".exe":
+        # Run the npm entry point directly without passing prompts to a shell.
+        entry = codex.parent / "node_modules/@openai/codex/bin/codex.js"
+        node = shutil.which("node.exe")
+        if not node or not entry.is_file():
+            raise SystemExit("Install Codex CLI for Windows and put codex.exe on PATH.")
+        command = [node, str(entry)]
+    native.write_file(BASE / "codex-command.json", json.dumps(command).encode())
+    manifest = native.register(__file__, HOST, "Browsermate ChatGPT via Codex")
+    native.check_install(manifest)
+    print(f"Verified the {native.BROWSER} ChatGPT helper and Codex app server.")
 
 
 def emit(data):
@@ -49,6 +59,38 @@ def emit(data):
         raise Problem("Reply too long. Ask for a shorter response.")
     sys.stdout.buffer.write(struct.pack("=I", len(raw)) + raw)
     sys.stdout.buffer.flush()
+
+
+def wait_for_output(stream, deadline):
+    # The browser closes stdin on cancellation. Watch it while Codex is busy so
+    # even a pending OAuth handoff ends when the user cancels.
+    if sys.platform != "win32":
+        ready, _, _ = select.select([0, stream], [], [], max(0, deadline - time.monotonic()))
+        if 0 in ready:
+            raise EOFError()
+        return bool(ready)
+
+    # Windows select() accepts sockets only. Peek at the two anonymous pipes
+    # without consuming Chrome's length prefix or blocking on a partial line.
+    import ctypes
+    import msvcrt
+    def available(fd):
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+        count = ctypes.c_ulong()
+        if not ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(count), None):
+            raise BrokenPipeError()
+        return count.value
+
+    while time.monotonic() < deadline:
+        if available(0):
+            raise EOFError()
+        try:
+            if available(stream.fileno()):
+                return True
+        except BrokenPipeError:
+            raise Problem("Codex stopped. Check your Codex CLI installation.")
+        time.sleep(0.01)
+    return False
 
 
 class Server:
@@ -65,10 +107,7 @@ class Server:
 
     def read(self):
         while b"\n" not in self.buffer:
-            ready, _, _ = select.select([0, self.proc.stdout], [], [], max(0, self.deadline-time.monotonic()))
-            if 0 in ready:
-                raise EOFError()  # Firefox closed the native port.
-            if not ready:
+            if not wait_for_output(self.proc.stdout, self.deadline):
                 raise Problem("Codex timed out. Check the connection and try again.")
             chunk = os.read(self.proc.stdout.fileno(), 65536)
             if not chunk or len(self.buffer) > 25000000:
@@ -219,13 +258,15 @@ def run_turn(server, request):
 def handle(server, request, initialize=True):
     op = request["op"]
     if initialize:
-        server.call("initialize", dict(clientInfo=dict(name="browsermate", title="Browsermate", version="0.1.40"),
+        server.call("initialize", dict(clientInfo=dict(name="browsermate", title="Browsermate", version="0.1.49"),
                                        capabilities={"experimentalApi":True}))
         server.write({"method":"initialized"})
     if op == "logout":
         server.call("account/logout", {})
         return {"connected":False}
     info = account(server)
+    if op == "check":
+        return {"ok": True}
     if op == "login" and not info:
         login(server)
         info = account(server)
@@ -282,16 +323,21 @@ def main():
     os.umask(0o077)
     if sys.argv[1:] == ["--install"]:
         return install()
-    if len(sys.argv) != 3 or sys.argv[2] != EXTENSION:
-        raise SystemExit(1)
+    native.check_caller()
     request = receive()
     started = time.monotonic()
-    codex = (BASE / "codex-path").read_text()
+    command = json.loads((BASE / "codex-command.json").read_bytes())
     PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Do not inherit the shell's API keys, user Codex config, plugins or agents.
-    env = dict(HOME=str(PROFILE), CODEX_HOME=str(PROFILE), LANG="C.UTF-8",
-               PATH=str(Path(codex).parent)+":/usr/local/bin:/usr/bin:/bin")
-    args = [codex, "app-server", "-c", 'cli_auth_credentials_store="file"',
+    env = dict(HOME=str(PROFILE), CODEX_HOME=str(PROFILE), LANG="C.UTF-8")
+    if sys.platform == "win32":
+        root = os.environ["SystemRoot"]
+        env.update(SystemRoot=root, USERPROFILE=str(PROFILE), TEMP=tempfile.gettempdir(),
+                   LOCALAPPDATA=str(PROFILE), APPDATA=str(PROFILE),
+                   PATH=os.pathsep.join([str(Path(command[0]).parent), root + r"\System32", root]))
+    else:
+        env["PATH"] = str(Path(command[0]).parent) + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    args = command + ["app-server", "-c", 'cli_auth_credentials_store="file"',
             "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"']
     with tempfile.TemporaryDirectory() as work:
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

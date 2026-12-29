@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Browsermate",
-  "version": "0.1.42",
-  "description": "Ask about a page or control it with OpenRouter or Gemini. Runs only when you ask.",
+  "version": "0.1.49",
+  "description": "Open Google in new tabs. Ask about a page or control it with ChatGPT, OpenRouter or Gemini when you choose.",
   "browser_specific_settings": {
     "gecko": {
       "id": "browsermate@local.invalid",
@@ -12,11 +12,15 @@
   "permissions": [
     "activeTab",
     "tabs",
+    "downloads",
     "storage",
     "identity",
     "nativeMessaging",
     "<all_urls>"
   ],
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
   "background": {
     "scripts": [
       "policy.js",

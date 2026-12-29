@@ -930,6 +930,8 @@ test("a new tab stays in the task window, and switching away cancels before navi
     create:async options=>{
       assert.equal(options.active,false);
       assert.equal(options.windowId,7);
+      assert.equal(options.url,"https://www.google.com/");
+      // Firefox can report a blank document while Google is still committing.
       return {id:9,windowId:7,url:"about:blank"};
     },
     update:async(id,options)=>{

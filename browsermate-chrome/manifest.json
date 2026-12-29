@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Browsermate",
-  "version": "0.1.47",
-  "description": "Ask about a page or control it with ChatGPT, OpenRouter or Gemini. Runs only when you ask.",
+  "version": "0.1.49",
+  "description": "Open Google in new tabs. Ask about a page or control it with ChatGPT, OpenRouter or Gemini when you choose.",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4i/1xeqzE6tlX/8+dARXq1TiZ5A3T82wa26VhJ2gCJel41wISTCy2JDMVPSq7E9WLUb9/ZZZnCFnk+pFHdBdrtKbHt5uqewCe4o0hxnFvznjg9FDIXVYMJD820lo7Mwy51dnvhC5i6Ys91uhDrHLJEUUxHz5pMSygrWeMHbXwLS9TgQ2gN9DWPzzfTD0AHvcbKaGqoC5WKViQojU/JhTFhe9iAGBNLAx59qHbW4LyiYbuwQXHHJTE3RCfuDcd1kSSW/DN/JFzn7QaQargEy413WVGYWYxZ6IaIEM1TxxWlitcH+Y9UGyOYGrzTa06hXOxTZbfrE/qLOeLi2h5xGTkwIDAQAB",
   "permissions": [
     "activeTab",
     "tabs",
+    "downloads",
     "storage",
     "identity",
     "nativeMessaging",
@@ -17,6 +18,9 @@
   "host_permissions": [
     "<all_urls>"
   ],
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
   "background": {
     "service_worker": "worker.js"
   },

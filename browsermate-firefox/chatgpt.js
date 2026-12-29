@@ -2,7 +2,7 @@
 // Only the extension background page talks to the per-user Firefox host.
 // The host retains the ChatGPT session and never returns tokens to the sidebar.
 globalThis.BrowsermateGPT = (() => {
-  const unavailable = "ChatGPT helper unavailable. Run python3 -I native/chatgpt.py --install from the Firefox extension folder.";
+  const unavailable = "ChatGPT helper unavailable. Install the Firefox helper using the instructions in Settings, then click Refresh.";
   // Keep at most one idle port. Only a helper that explicitly
   // acknowledges reuse can stay connected between isolated decisions.
   function closeSession(session) {

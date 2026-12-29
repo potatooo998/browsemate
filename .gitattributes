@@ -3,3 +3,4 @@
 *.zip binary
 *.bin binary
 *.wasm binary
+*.cmd -text whitespace=cr-at-eol

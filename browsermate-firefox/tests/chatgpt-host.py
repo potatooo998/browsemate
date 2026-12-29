@@ -9,6 +9,15 @@ request = dict(op="turn", model="gpt-test", instructions="Act", text="Page", act
 
 
 class HostTest(unittest.TestCase):
+    def test_setup_check_never_requests_login_or_a_turn(self):
+        for account in [None, {"type":"chatgpt","planType":"private"}]:
+            server = Mock()
+            server.call.side_effect = [{}, {"account":account}]
+            self.assertEqual(host["handle"](server, {"op":"check"}), {"ok":True})
+            self.assertEqual([call.args[0] for call in server.call.call_args_list],
+                             ["initialize","account/read"])
+            self.assertFalse(server.call.call_args.args[1]["refreshToken"])
+
     def test_status_can_prime_process_without_starting_an_inference(self):
         server = Mock()
         account = {"account":{"type":"chatgpt"}}

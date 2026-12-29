@@ -2,6 +2,7 @@
   "use strict";
   const ACTIONS = new Set(["plan", "failed", "click", "type", "select", "scroll", "navigate", "back", "wait", "done", "ask_user"]);
   const SENSITIVE = /\b(buy|purchase|pay|checkout|place order|confirm order|delete|remove|erase|send|publish|post|submit|subscribe|unsubscribe|transfer|upload|download|install|sign in|log in|sign out|log out|accept|agree|authorize|grant|save|apply|cancel subscription)\b/i;
+  const NEW_TAB_URL = "https://www.google.com/";
   function blankStart(tab) {
     return blankTab(tab?.url) || (!tab?.url && tab?.status === "loading");
   }
@@ -13,15 +14,14 @@
   function newTabRequest(mode, task) {
     if (mode !== "act") return null;
     const command = task.trim().replace(/^(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, "");
-    const home = "https://www.google.com/";
-    if (/^(?:a )?new (?:browser )?tab(?: please)?[.!?]*$/i.test(command)) return {url:home,task:""};
+    if (/^(?:a )?new (?:browser )?tab(?: please)?[.!?]*$/i.test(command)) return {url:NEW_TAB_URL,task:""};
     const first = /^(?:open|create|launch) (?:up )?(?:(?:a|another|one) (?:new )?|new )(?:browser )?tab\b[,.!?:;\s-]*(?:and )?(?:then )?(.*)$/is.exec(command);
     const inTab = /^(open|visit|load|go to|search|find|play|show) (.+?) in (?:a )?new (?:browser )?tab\b(.*)$/is.exec(command);
     const prefix = /^in (?:a )?new (?:browser )?tab[, ]+(.+)$/is.exec(command);
     if (!first && !inTab && !prefix) return null;
     const next = (first ? first[1] : prefix ? prefix[1] : inTab[1]+" "+inTab[2]+inTab[3]).trim();
     const rest = /\bwhats\s*app\b/i.test(next) ? next : next.replace(/(?:^|\s+)please[.!?]*$/i, "").replace(/[.!]$/, "");
-    if (!rest || /^[.!?]+$/.test(rest)) return {url:home,task:""};
+    if (!rest || /^[.!?]+$/.test(rest)) return {url:NEW_TAB_URL,task:""};
     const address = /^(?:(?:open|visit|load|go to|navigate to|with|to) )?((?:https?:\/\/|www\.)\S+|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:\/\S*)?)$/i.exec(rest);
     const url = address ? (/^https?:/i.test(address[1]) ? address[1] : "https://"+address[1]) : "";
     return {url, task:url ? "" : rest};
@@ -46,7 +46,7 @@
     const pair = platformFirst ? bodyFirst : recipientFirst || bodyFirst;
     const name = (reverse?.[2] || pair?.[1] || "").trim().replace(/^["“](.+)["”]$/, "$1");
     const literal = (reverse?.[1] || pair?.[2] || "").trim();
-    const quoted = /^["“]([\s\S]*)["”][.!]?$/.exec(literal);
+    const quoted = /^["“]([\s\S]*)["”][.!]?$/.exec(literal) || /^['‘]([\s\S]*)['’][.!]?$/.exec(literal);
     const text = quoted ? quoted[1] : literal;
     const ambiguousName = /[\n,:;"]|\b(?:and|then|unless|if|except|whatsapp|don't|not|someone|somebody|saying)\b|^send\s/i;
     const ambiguousMessage = /^(?:please|saying|says|that says)[.!?]?$|\b(?:and then|then (?:open|click|send|close)|if you|unless)\b/i;
@@ -56,13 +56,83 @@
     }
     return {kind:"whatsapp", name, text};
   }
+  function imageRequest(input) {
+    const numbers = ["one","two","three","four","five","six","seven","eight","nine","ten"];
+    const text = input.replace(/[.!?]$/, "").replace(/ (?:from|on) (?:this|the|the current) (?:(?:web)?page|tab)$/i,"")
+      .replace(/^(.*?)(one|two|three|four|five|six|seven|eight|nine|ten) (?=(?:visible )?(?:image|photo|picture)s?\b)/i,
+        (_,prefix,n)=>prefix+(numbers.indexOf(n.toLowerCase())+1)+" ");
+    const match = /^(?:download|save) (?:(?:the|a|an|this|these) )?(?:(first|second|third|fourth|fifth|last|largest|biggest|all|first \d+|\d+|\d+(?:st|nd|rd|th)) )?(?:visible )?(images?|photos?|pictures?)(?: (?:number |#)?(\d+)| (?:of|with|named|called|labelled|labeled|showing) (.+)| (["“].+["”]))?$/i.exec(text);
+    if (!match) return null;
+    const which = match[1]?.toLowerCase() || "";
+    const ordinal = ["first","second","third","fourth","fifth"].indexOf(which)+1;
+    const label = (match[4] || match[5] || "").replace(/^["“](.+)["”]$/, "$1").trim();
+    const index = Number(match[3]) || ordinal || (/^\d+\D/.test(which) ? parseInt(which,10) : 0);
+    const count = /^(?:first )?\d+$/.test(which) ? Number(which.split(" ").at(-1)) : 1;
+    if (which && match[3] || match[3] === "0" || count < 1 || count > 10 || index > 100 ||
+        (!index && !which && /s$/i.test(match[2]))) return {kind:"chooseImages",label};
+    return {kind:"images",index,count,label,all:which==="all",last:which==="last",largest:/^(largest|biggest)$/.test(which)};
+  }
+
+  // Only split complete, explicit instructions. Quoted messages, field
+  // values and search terms are data, including any words like "close tab".
+  function commandSequence(task) {
+    if (/^(?:(?:can|could|would) you )?(?:please )?(?:explain|show|tell|teach)(?: me)? (?:how|whether|why|what)\b/i.test(task)) return;
+    if (!/\b(?:tabs?|text|message|whats\s*app|download|images?|pictures?|photos?|reload|refresh)\b/i.test(task)) return;
+    const parts = [];
+    let start = 0, quote = "";
+    for (const token of task.matchAll(/["“”‘]|(?<!\w)'|'(?!\w)|’(?!\w)|(?:[,;]?\s+(?:(?:and )?then|and|afterwards|finally)\s+|[,;]\s+|\r?\n+)(?=(?:\d+[.)]\s+|[-*•]\s+)?(?:please\s+)?(?:close|switch|activate|duplicate|reload|refresh|next tab|previous tab|whats\s*app|message|text|send|download|save|open|visit|navigate|go to|search|find|click|press|scroll|select|choose|play|read|show|summarize|explain|check|compare|list|type|enter|fill)\b)/gi)) {
+      const word = token[0];
+      if (quote) {
+        if (word === quote) quote = "";
+      } else if (word === '"' || word === "“" || word === "'" || word === "‘") {
+        quote = word === "“" ? "”" : word === "‘" ? "’" : word;
+      } else if (word === "”" || word === "’") return;
+      else {
+        parts.push(task.slice(start,token.index).trim());
+        start = token.index + word.length;
+      }
+    }
+    if (quote || !parts.length) return;
+    parts.push(task.slice(start).trim());
+    const goals = parts.map(part => part.replace(/^(?:\d+[.)]|[-*•])\s+/,""));
+    const cleaned = goals.map(g=>g.replace(/"[^"]*"|“[^”]*”/g,"").trim());
+    if (parts.length > 20 || cleaned.some(g=>!g || /\b(?:unless|except|if|before|until|without|never|not|or|instead|don['’]t)\b|[\r\n]/i.test(g))) return;
+    if (!/^(?:(?:can|could|would) you )?(?:please )?(?:open|visit|navigate|go to|search|find|click|press|scroll|select|choose|play|read|show|summarize|explain|check|compare|list|type|enter|fill)\b/i.test(cleaned[0]) && !browserRequest("act",goals[0])) return;
+    const sections = goals.map((goal,i) => {
+      const command = browserRequest("act",i && /^close it[.!]?$/i.test(goal) ? "Close this tab" : goal);
+      return {task:goal,command,tabRequest:!command && newTabRequest("act",goal)};
+    });
+    if (!sections.some(s=>s.command) || sections.length===2 && sections[0].command?.kind==="switch" && !sections[1].command) return;
+    if (sections.length === 2 && sections[0].command?.kind==="openWhatsApp" && whatsappRequest(task)?.kind==="whatsapp") return;
+    // An unquoted message tail could be message content. Never silently
+    // turn it into a second browser operation.
+    for (const [i,section] of sections.entries()) {
+      if (i < sections.length-1 && ["whatsapp","clarify"].includes(section.command?.kind) &&
+          !/["”'’][.!?]?$/.test(section.task)) {
+        if (section.command.kind!=="whatsapp" || sections[i+1].command?.kind!=="close") return {kind:"quoteMessage"};
+        section.command.confirmSplit = sections[i+1].task;
+      }
+    }
+    return {kind:"sequence",sections};
+  }
   function browserRequest(mode, task) {
     if (mode !== "act") return null;
     const command = task.trim().replace(/^(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, "");
     if (/^(?:open|launch|go to|visit)\s+whats\s*app(?:\s+web)?[.!?]?$/i.test(command)) return {kind:"openWhatsApp"};
+    const image = imageRequest(command);
+    if (image) return image;
+    if (/^(?:(?:text|message|send (?:a )?(?:message|text) to)\s+|send (?=["“].+["”] to ))/i.test(command) &&
+        !/\b(?:whats\s*app|sms|telegram|signal|messenger|instagram|discord|slack|imessage|email)\b/i.test(command) &&
+        !/\b(?:on|via|through|using)\s+\w+/i.test(command.split(/[:“"]/)[0])) {
+      const body = command.replace(/^(?:text|message|send (?:a )?(?:message|text) to)\s+/i,"");
+      return {...whatsappRequest("WhatsApp " + body),confirmService:true};
+    }
     const chat = whatsappRequest(command);
     if (chat) return chat;
     const text = command.replace(/[.!?]+$/, "").replace(/\s+please$/i, "");
+    const named = /^close (?:the )?tab (?:called|named|titled) ["“]?([^"“”\n]{1,100})["”]?$/i.exec(text);
+    if (named && !/\b(?:and|then|if|unless|or|except|not)\b/i.test(named[1])) return {kind:"close",name:named[1]};
+    if (/^close (?:this|that|the current|the active) (?:browser )?tab$/i.test(text)) return {kind:"close",position:"current"};
     if (/^(?:next|previous) tab$/i.test(text)) return {kind:"switch",position:text.split(" ")[0].toLowerCase()};
     if (/^(?:refresh|reload)(?: (?:the |this |current |the current )?(?:tab|page))?$/i.test(text)) return {kind:"reload"};
     if (/^duplicate (?:the |this |current |the current )?tab$/i.test(text)) return {kind:"duplicate"};
@@ -73,6 +143,13 @@
     return {kind, position:match[2]?.toLowerCase(), number:match[3] && Number(match[3]), name:match[4]};
   }
   function taskRequest(mode, task) {
+    if (mode === "act") {
+      const sequence = commandSequence(task.trim());
+      if (sequence) {
+        const pages = sequence.sections?.filter(s=>!s.command && (!s.tabRequest || s.tabRequest.task)) || [];
+        return {command:sequence,local:!pages.length,follow:pages.map(s=>s.tabRequest?.task || s.task).join(" then ")};
+      }
+    }
     const tabRequest = newTabRequest(mode,task);
     let follow = tabRequest?.task || task.trim();
     let switchFirst;
@@ -212,6 +289,14 @@
     if (url) return {destination:url};
     const site = /^(?:go to|take me to|open|visit|load|navigate to)\s+(google|youtube|bing|duckduckgo)[.!?]?$/i.exec(text);
     if (site) return {destination:new URL(engines[site[1].toLowerCase()][0]).origin + "/"};
+    const images = /^search (?:google images for|(?:for )?images of) (.+)$/i.exec(text) ||
+      /^search (?:for )?(.+) on google images$/i.exec(text);
+    if (images && !/\b(?:and|password|passcode|otp)\b/i.test(images[1])) {
+      const url = new URL("https://www.google.com/search");
+      url.searchParams.set("udm","2");
+      url.searchParams.set("q",images[1].replace(/^["“](.*)["”]$/,"$1"));
+      return {destination:url.href,search:"q",images:true};
+    }
     const search = /^(?:search (google|bing|duckduckgo|youtube|the web) for|(?:search for|look up|search|google))\s+(.+?)(?: (?:on|using) (google|bing|duckduckgo|youtube))?$/i.exec(text);
     if (search) {
       const literal = /^["“]([^"“”]+)["”]$/.exec(search[2]);
@@ -315,6 +400,7 @@
     if (request.destination === url) return true;
     if (!request.search || pageIssue(url)) return false;
     const target = new URL(request.destination), actual = new URL(url);
+    if (request.images && actual.searchParams.get("udm")!=="2" && actual.searchParams.get("tbm")!=="isch") return false;
     return target.origin === actual.origin && target.pathname === actual.pathname &&
       actual.searchParams.getAll(request.search).length === 1 &&
       target.searchParams.get(request.search) === actual.searchParams.get(request.search);
@@ -928,7 +1014,7 @@
     return best;
   }
   const api = {ACTIONS, leadingCommands, quickTask, routineDecision, youtubeRows, turboGoals, stepRequest, labelMatches, navigationPlan, plannedControl, localAssignments, inputIssue, focusPage, needsFullPage, missingTarget, batchAction, batchActions, routine, routineGoals, atDestination, routineControl, localCandidate, toggleValue, browserRequest, taskRequest, numberedGoals, explicitGoals, needsPlan, directDestination, directControl, directScroll, directResult, suggestedAction, draftFields, fieldGroup, groupRequest, missingValue, requiredAction, hasEvidence,
-    blankStart, blankTab, newTabRequest, pageIssue, safeURL, validateAction, requiresConfirmation, isDirectPlayRequest, nativePlayButton, changedToggle,
+    NEW_TAB_URL, blankStart, blankTab, newTabRequest, pageIssue, safeURL, validateAction, requiresConfirmation, isDirectPlayRequest, nativePlayButton, changedToggle,
     playbackGoal, checkPlayerClick, youtubePlayRequest, youtubeWatchURL, chooseYoutubeResult};
   root.BrowsermatePolicy = api;
   if (typeof module !== "undefined") module.exports = api;

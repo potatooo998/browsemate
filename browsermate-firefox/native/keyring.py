@@ -1,73 +1,121 @@
-#!/usr/bin/python3 -I
-"""One Firefox native message per process. No secret in arguments or logs."""
+"""Keep Gemini and OpenRouter keys in the current user's desktop credential store."""
 import json
 import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import uuid
 
-EXTENSION = "browsermate@local.invalid"
-HOST = "org.browsermate.keyring"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import browsermate_host as native
+
+HOST = "org.browsermate.keyring" if native.FIREFOX else "org.browsermate.chromium_keyring"
 TOOL = "/usr/bin/secret-tool"
-SERVICES = {"gemini":"Google Gemini", "openrouter":"OpenRouter"}
+SERVICES = {"gemini": "Google Gemini", "openrouter": "OpenRouter"}
 
 
 def install():
-    if not os.access(TOOL, os.X_OK):
+    if sys.platform != "win32" and not os.access(TOOL, os.X_OK):
         raise SystemExit("Install the libsecret secret-tool utility first.")
     os.umask(0o077)
-    base = Path.home() / ".local/lib/browsermate"
-    hosts = Path.home() / ".mozilla/native-messaging-hosts"
-    for directory in (base, hosts):
-        directory.mkdir(parents=True, exist_ok=True)
-    script = base / "keyring.py"
-    manifest = hosts / (HOST + ".json")
-    config = dict(name=HOST, description="Browsermate Linux desktop keyring",
-                  path=str(script), type="stdio", allowed_extensions=[EXTENSION])
-    for path, data, mode in [(script, Path(__file__).read_bytes(), 0o700),
-                             (manifest, json.dumps(config, indent=2).encode(), 0o600)]:
-        tmp = path.with_suffix(".tmp-" + str(os.getpid()))
-        with tmp.open("xb") as out:
-            out.write(data)
-        tmp.chmod(mode)
-        tmp.replace(path)
-    print("Installed Browsermate keyring helper for this Linux user.")
+    manifest = native.register(__file__, HOST, "Browsermate provider credentials")
+    native.check_install(manifest)
+    print(f"Verified the {native.BROWSER} credential store for Gemini and OpenRouter.")
 
 
-def handle(message):
-    service = message["service"]
-    label = SERVICES[service]
-    op = message["op"]
-    attrs = ["application", HOST, "service", service]
-    args = [TOOL]
-    secret = b""
+def windows_store(target, op, secret):
+    import ctypes as ct
+    from ctypes import wintypes as win
+
+    class Credential(ct.Structure):
+        _fields_ = [
+            ("Flags", win.DWORD), ("Type", win.DWORD), ("TargetName", win.LPWSTR),
+            ("Comment", win.LPWSTR), ("LastWritten", win.FILETIME),
+            ("CredentialBlobSize", win.DWORD), ("CredentialBlob", ct.c_void_p),
+            ("Persist", win.DWORD), ("AttributeCount", win.DWORD),
+            ("Attributes", ct.c_void_p), ("TargetAlias", win.LPWSTR), ("UserName", win.LPWSTR),
+        ]
+
+    generic = 1  # CRED_TYPE_GENERIC
+    local_machine = 2  # CRED_PERSIST_LOCAL_MACHINE, current user on this PC
+    not_found = 1168
+    api = ct.WinDLL("advapi32", use_last_error=True)
+    pointer = ct.POINTER(Credential)
+    api.CredWriteW.argtypes = [pointer, win.DWORD]
+    api.CredReadW.argtypes = [win.LPCWSTR, win.DWORD, win.DWORD, ct.POINTER(pointer)]
+    api.CredDeleteW.argtypes = [win.LPCWSTR, win.DWORD, win.DWORD]
+    api.CredFree.argtypes = [ct.c_void_p]
+    api.CredFree.restype = None
     if op == "save":
-        value = message["value"]
-        if not isinstance(value, str) or not 1 <= len(value) <= 4096 or any(c.isspace() or c=="\0" for c in value):
-            raise ValueError()
-        secret = value.encode()
-        args += ["store", "--label=Browsermate · " + label]
-    elif op == "read":
-        args.append("lookup")
-    elif op == "remove":
-        args.append("clear")
+        blob = ct.create_string_buffer(secret)
+        entry = Credential(Type=generic, TargetName=target, UserName="Browsermate",
+                           CredentialBlobSize=len(secret), CredentialBlob=ct.addressof(blob),
+                           Persist=local_machine)
+        if not api.CredWriteW(ct.byref(entry), 0):
+            raise ct.WinError(ct.get_last_error())
+        return
+    if op == "remove":
+        if not api.CredDeleteW(target, generic, 0) and ct.get_last_error() != not_found:
+            raise ct.WinError(ct.get_last_error())
+        return
+    entry = pointer()
+    if not api.CredReadW(target, generic, 0, ct.byref(entry)):
+        if ct.get_last_error() == not_found:
+            return ""
+        raise ct.WinError(ct.get_last_error())
+    try:
+        return ct.string_at(entry.contents.CredentialBlob, entry.contents.CredentialBlobSize).decode()
+    finally:
+        api.CredFree(entry)
+
+
+def store(service, op, secret=b""):
+    if sys.platform == "win32":
+        return windows_store(HOST + "/" + service, op, secret)
+    args = [TOOL]
+    if op == "save":
+        label = "Browsermate " + native.BROWSER + " · " + SERVICES.get(service, "Setup check")
+        args += ["store", "--label=" + label]
     else:
-        raise ValueError()
-    result = subprocess.run(args + attrs, input=secret, capture_output=True, timeout=12)
+        args.append("lookup" if op == "read" else "clear")
+    args += ["application", HOST, "service", service]
+    result = subprocess.run(args, input=secret, capture_output=True, timeout=12)
     if result.returncode and not (op != "save" and result.returncode == 1 and not result.stderr.strip()):
         raise RuntimeError()
     if op == "read":
-        return {"ok": True, "value": result.stdout.decode().rstrip("\r\n")}
-    return {"ok": True}
+        return result.stdout.decode().rstrip("\r\n")
+
+
+def handle(message):
+    op = message["op"]
+    if op == "check":
+        # Test the actual vault without reading or replacing either provider's login.
+        test = "setup-" + uuid.uuid4().hex
+        try:
+            store(test, "save", b"Browsermate")
+            if store(test, "read") != "Browsermate":
+                raise RuntimeError()
+        finally:
+            store(test, "remove")
+        return {"ok": not store(test, "read")}
+    service = message["service"]
+    if service not in SERVICES or op not in ("save", "read", "remove"):
+        raise ValueError()
+    secret = b""
+    if op == "save":
+        value = message["value"]
+        if not isinstance(value, str) or not 1 <= len(value) <= 4096 or any(c.isspace() or c == "\0" for c in value):
+            raise ValueError()
+        secret = value.encode()
+    value = store(service, op, secret)
+    return {"ok": True, "value": value} if op == "read" else {"ok": True}
 
 
 def main():
     if sys.argv[1:] == ["--install"]:
-        install()
-        return
-    if len(sys.argv) != 3 or sys.argv[2] != EXTENSION:
-        raise SystemExit(1)
+        return install()
+    native.check_caller()
     try:
         stream = sys.stdin.buffer
         size, = struct.unpack("=I", stream.read(4))

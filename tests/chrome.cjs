@@ -95,7 +95,19 @@ async function check(context) {
     {closed:true,ops:["status","turn","turn","turn"]},
     {closed:true,ops:["status","turn"]},{closed:true,ops:["turn"]}
   ]});
-  console.log("Passed worker startup, fresh page reads, local click, Turbo reuse, Stop, legacy helper and provider switching.");
+  // Create the browser's default New Tab page, without passing a URL.
+  const home = "https://www.google.com/";
+  await context.route(home,route=>route.fulfill({contentType:"text/html",body:"<title>Google fixture</title>"}));
+  const count = context.pages().length;
+  const opened = context.waitForEvent("page");
+  await worker.evaluate(async()=>{ await chrome.tabs.create({}); });
+  const tab = await opened;
+  await tab.waitForURL(home);
+  assert.equal(await tab.title(),"Google fixture");
+  assert.equal(await tab.evaluate(()=>history.length),1);
+  assert.equal(context.pages().length,count+1);
+  assert.equal(site.url(),"https://example.test/");
+  console.log("Passed worker startup, fresh page reads, local click, Turbo reuse, Stop, legacy helper, provider switching and Google New Tab.");
 }
 
 (async()=>{

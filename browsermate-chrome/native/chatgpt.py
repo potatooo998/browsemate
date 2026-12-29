@@ -280,7 +280,7 @@ def run_turn(server, request):
 def handle(server, request, initialize=True):
     op = request["op"]
     if initialize:
-        server.call("initialize", dict(clientInfo=dict(name="browsermate", title="Browsermate", version="0.1.47"),
+        server.call("initialize", dict(clientInfo=dict(name="browsermate", title="Browsermate", version="0.1.49"),
                                        capabilities={"experimentalApi":True}))
         server.write({"method":"initialized"})
     if op == "logout":

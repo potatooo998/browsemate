@@ -315,7 +315,7 @@
   }
   for (const suggestion of document.querySelectorAll("[data-prompt]")) {
     suggestion.onclick = () => {
-      setMode("answer");
+      setMode(suggestion.hasAttribute("data-task") ? "act" : "answer");
       const task = $("task");
       task.value = suggestion.dataset.prompt;
       task.oninput();

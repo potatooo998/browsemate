@@ -1,10 +1,10 @@
 # Browsermate for Firefox
 
-Browsermate is a Linux Firefox sidebar for questions and browser tasks. Choose ChatGPT through Codex, OpenRouter, or Gemini.
+Browsermate is a Firefox sidebar for questions and browser tasks on Windows and Linux. Choose ChatGPT through Codex, OpenRouter, or Gemini.
 
-## Faster tasks and replies in 0.1.42
+## Faster tasks and replies
 
-In **Do a task**, say or type `Open a new tab` to open Google. You can also name an address or a search. Browsermate opens recognized destinations directly. This applies to Browsermate commands only. Your browser’s own New Tab button and keyboard shortcut stay unchanged.
+In regular windows, **+**, **Ctrl+T** (**Command+T** on Mac) and the Browsermate command `Open a new tab` open [Google](https://www.google.com/). If the browser asks about the new tab page, accept the change to keep Google. Opening a link or asking for a specific website still takes you directly there. Opening a new tab makes no AI request.
 
 Try `Open new tab and search for ilayaraja songs and play one`. Browsermate searches YouTube, checks visible titles for a match, skips sponsored results and verifies playback. A clear match needs no AI call. For ambiguous titles, Browsermate can ask the selected model to choose from the visible results or ask you for a title. Ads, sign-in, consent prompts and browser playback restrictions can delay playback or require your help.
 
@@ -49,9 +49,21 @@ Open **Activity** after a task. **First action** measures time from task start u
 
 A model can propose up to six independent edits, dropdown choices or named toggles at once. Browsermate checks the current document, each target and earlier results before continuing. Navigation, a changed form or a required approval invalidates queued actions. Submissions are excluded from groups. For routine decisions, Browsermate prioritizes relevant visible text, controls and recent results. If that leaves out needed context, it can request another decision with the full observation.
 
+## Check local setup on Windows or Linux
+
+After installing the helpers, open **Settings → Check local setup** below the provider options. Run this check in each browser. A successful Codex check means the browser could start the ChatGPT helper and get a response from Codex. The storage check saves, reads and removes a temporary entry for the current OS user. Both checks work before sign-in. They send no prompts or page content and leave existing logins unchanged.
+
+If a check fails, make sure you ran setup from this browser’s folder. Check that `codex --version` works for ChatGPT, or unlock your credential store for Gemini and OpenRouter. Run the relevant installer again, reopen the sidebar and retry. After the checks pass, connect the provider separately to verify account access and model availability.
+
+## Windows setup for all three providers
+
+Install Python 3 for Windows and the Windows [Codex CLI](https://developers.openai.com/codex/cli/). Extract the ZIP, then double-click `setup-windows.cmd` beside `manifest.json`. The installer registers per-user native helpers and checks both independently. One check saves, reads and removes a temporary Credential Manager entry. The other starts Codex and checks its account connection without sending a prompt. Reopen the sidebar after setup.
+
+For a single helper, open PowerShell in the extracted folder. Run `py -3 -I native/chatgpt.py --install` for ChatGPT or `py -3 -I native/keyring.py --install` to save Gemini and OpenRouter credentials. Gemini and OpenRouter can also connect for the current session. If setup cannot find Codex, check `codex --version` in Windows PowerShell and run the ChatGPT installer there. Repeat setup after moving Python or Codex.
+
 ## ChatGPT account
 
-1. Install [Codex CLI](https://developers.openai.com/codex/cli/) and Python 3 on Linux. With Codex on your PATH, run `python3 -I native/chatgpt.py --install` from this folder. This helper is separate from the Gemini and OpenRouter keyring helper. Run the installer again when upgrading from a release before 0.1.40 or if your Codex executable moves. Reopen the sidebar and select **Refresh** to see the available models and speed options.
+1. On Windows, run the setup above. On Linux, install [Codex CLI](https://developers.openai.com/codex/cli/) and Python 3, then run `python3 -I native/chatgpt.py --install` from the extracted Firefox folder. Reopen the sidebar and select **Refresh** to see the available models and speed options.
 2. Load the extension using the Firefox instructions below. Go to **Settings → AI provider → ChatGPT**. Select **Sign in with ChatGPT** and finish the OpenAI sign-in flow in the new tab.
 3. Choose a GPT model and click **Use this model**. Return to the website you want to use. Choose **Ask about page** or **Do a task**. Models marked **Vision** accept screenshots. **Refresh** checks the connection and model list.
 4. **Sign out** disconnects the ChatGPT session used by Browsermate. Switching providers preserves that session.
@@ -60,15 +72,15 @@ For GPT‑6.3 Astra, choose **Fast mode for tasks** before clicking **Use this m
 
 [Codex access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) depends on your ChatGPT account and workspace settings. Model availability can vary. Each request, task step and retry may consume included usage or eligible credits. Check **Settings → Usage** in ChatGPT and the [OpenAI rate card](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business). Browsermate does not purchase credits, set billing preferences or switch to API-key billing.
 
-The Linux helper runs the [Codex app server](https://developers.openai.com/codex/app-server/) through Firefox native messaging. It registers only for Browsermate's extension ID. A separate Codex profile in `~/.local/share/browsermate/chatgpt` stores the sign-in credentials on disk under your Linux user. Firefox profiles under that same Linux user share this login. Use **Sign out** before removing the helper. Your normal Codex profile is separate.
+The helper runs the [Codex app server](https://developers.openai.com/codex/app-server/) through Firefox native messaging. It registers only for Browsermate's extension ID. A separate Codex profile stores the sign-in under `~/.local/share/browsermate/chatgpt` on Linux or `%LOCALAPPDATA%\Browsermate Firefox\ChatGPT` on Windows. Firefox profiles under the same OS user share this login. Use **Sign out** before removing the helper. Your normal Codex profile is separate.
 
 Each GPT request uses a fresh ephemeral thread with no built-in or MCP tools. The helper checks the account before each request. With the updated helper, Turbo can reuse a successful status check’s connection for the first task and keep it available for up to 60 seconds of inactivity. **Codex setup** in Activity is the part of a request spent preparing the app server, checking the account and opening the thread before generation. Older helpers can still run tasks but may omit setup timings and start a separate connection after a status check. Each new task starts with its own prompt and empty task history. Stop, Pause, sign-out, switching providers or switching off Turbo closes the connection. With Turbo off, the task connection closes when the task ends. Turbo leaves the separate **Fast mode for tasks** setting unchanged. For routine task decisions, including playback and recovery, Browsermate requests the lowest effort the selected GPT model advertises among **none**, **minimal** and **low**. Coding pages retain their own reasoning settings. Browsermate sends the prompt, visible page context, task history and any enabled screenshot to OpenAI. It checks proposed actions before acting. ChatGPT shows the completed answer when ready. The helper needs a version of Codex that supports isolated dynamic tools. The local integration was tested with CLI 0.179.0.
 
 ## Remembering Gemini and OpenRouter connections
 
-On Linux, the included helper uses Python 3 and the libsecret `secret-tool` utility. If the helper has not been installed for this Linux account, run `python3 -I native/keyring.py --install` once from this folder. It installs a per-user Firefox native messaging host under `~/.local/lib/browsermate/` and registers it in `~/.mozilla/native-messaging-hosts/`. The helper allows the Browsermate extension ID and handles only the two provider entries.
+On Windows, the helper uses Windows Credential Manager. On Linux, the included helper uses Python 3 and the libsecret `secret-tool` utility. If the helper has not been installed for this Linux account, run `python3 -I native/keyring.py --install` once from this folder. It installs a per-user Firefox native messaging host under `~/.local/lib/browsermate/` and registers it in `~/.mozilla/native-messaging-hosts/`. The helper allows the Browsermate extension ID and handles only the two provider entries.
 
-Connect each provider once in **Settings**. The picker shows which connections are saved. Switching providers and pausing preserve both. Leave the Gemini key field empty to reuse its saved key. Select a provider and click **Disconnect** to remove its local key. Disconnect before uninstalling if you want to remove saved credentials. Linux keyring entries are shared by Browsermate installations under the same desktop account, including other Firefox profiles. Use separate OS accounts on shared machines.
+Connect each provider once in **Settings**. The picker shows which connections are saved. Switching providers and pausing preserve both. Leave the Gemini key field empty to reuse its saved key. Select a provider and click **Disconnect** to remove its local key. Disconnect before uninstalling if you want to remove saved credentials. Saved connections are shared by Browsermate installations under the same desktop account, including other Firefox profiles. Use separate OS accounts on shared machines.
 
 If the desktop keyring is unavailable, Browsermate labels new logins as session-only. Unlock the keyring and reload Browsermate to recover saved credentials. Provider expiry or revocation still requires reconnecting. Disconnecting locally does not revoke a provider-issued key. You can [revoke an OpenRouter key](https://openrouter.ai/settings/keys) separately.
 
@@ -109,7 +121,7 @@ Use a project **without billing** if you want free-only access. The extension ca
 
 - Reads only the active task tab when explicitly requested. Firefox requires broad website access (`<all_urls>`) for reliable screenshot capture across navigation; the app itself restricts reading and actions to HTTP(S) webpages. It has no always-running content scripts and no capture timer.
 - Sends the instruction, visible page text/control descriptions, recent action results, and optional screenshot to OpenAI through Codex, Google, or OpenRouter and its selected model provider. No Browsermate relay server is used. Google's free tier may use content to improve its products; see [Google's terms](https://aistudio.google.com/docs/terms).
-- Provider keys are held in the background process and saved in the Linux desktop keyring when available. Firefox preferences contain provider and model choices and pause state. Keys are excluded from sidebar state, logs and URLs.
+- Provider keys are held in the background process and saved in Windows Credential Manager or the Linux keyring when available. Firefox preferences contain provider and model choices and pause state. Keys are excluded from sidebar state, logs and URLs.
 - Chat history keeps up to 20 completed exchanges in memory. It survives closing and reopening the sidebar, but not restarting Firefox or reloading the extension. Saved chats are not sent as context to Gemini. Use **Clear history** at the top of the thread to remove them; screenshots are not retained. Browser/OS memory management may use swap.
 - **Pause** in the sidebar header stops any active task, blocks new tasks and page capture, and leaves the add-on installed. A request already sent may still consume quota. **Resume** turns it back on.
 - Password and payment inputs are not read or filled. Screenshots are omitted when a known sensitive input is visible. This is not general-purpose redaction: other information visible on the page may still be sent.
@@ -117,9 +129,9 @@ Use a project **without billing** if you want free-only access. The extension ca
 
 ## Limits
 
-This first version handles ordinary HTML controls in the main page. Firefox internal pages, the add-on store, browser toolbar/address bar, operating-system dialogs, downloads/file uploads, CAPTCHA, canvas-only controls, closed shadow roots and controls inside iframes are not automated. Some sites reject synthetic clicks or input events; the extension should stop or request your help. Custom buttons that open a new tab are not followed automatically. It cannot guarantee correctness on every website.
+This first version handles ordinary HTML controls in the main page. Firefox internal pages, the add-on store, browser toolbar/address bar, operating-system dialogs, general file downloads and uploads, CAPTCHA, canvas-only controls, closed shadow roots and controls inside iframes are not automated. Some sites reject synthetic clicks or input events; the extension should stop or request your help. Custom buttons that open a new tab are not followed automatically. It cannot guarantee correctness on every website.
 
-The screenshot includes the visible page viewport, not the entire Linux monitor. For questions about an image, check **Include screenshot** before asking. Always review the page result of a browser task.
+The screenshot captures the visible page viewport. For questions about an image, check **Include screenshot** before asking. Always review the page result of a browser task.
 
 ## Development checks
 
@@ -166,7 +178,7 @@ Requests are restricted to eligible free providers and capped at their advertise
 
 Provider metadata is an availability signal, not a successful inference test. A listed model may still hit a free quota, provider outage, account restriction or rate limit. No model is advertised as guaranteed to work. See [OpenRouter's endpoint metadata API](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model).
 
-To apply this update, reload Browsermate from `about:debugging#/runtime/this-firefox`, reopen the sidebar and check for version **0.1.42**. The ChatGPT helper is unchanged from 0.1.40.
+To apply this update, reload Browsermate from `about:debugging#/runtime/this-firefox`, reopen the sidebar and check for version **0.1.49**. Run setup from the updated Firefox folder to refresh the native helpers.
 
 ## Conversation and coding tasks (0.1.16)
 
@@ -176,9 +188,23 @@ Open a LeetCode problem in Firefox, select **Do a task** and choose a task-capab
 
 The 63 automated tests include simulated editor updates, stale edit rejection and invalid JSON actions. Live LeetCode integration and model inference have not been verified.
 
-## Tab commands and WhatsApp Web (0.1.35)
+## Combine image downloads, messages and tab commands
 
-In **Do a task**, try “Open a new tab”, “Close this tab”, “Close tab 3”, “Switch to the YouTube tab”, “Next tab”, “Duplicate this tab” or “Reload this page”. Tab numbers start at 1 in the current window. Closing a tab requires approval by default. Closing the last tab opens a blank replacement to keep the window available. To continue on another tab, try “Switch to tab 2 then click Details”.
+Reload the extension and accept the new **Downloads** permission if prompted. **Do a task** can run several explicit instructions in order. Separate them with “then” or use a numbered list. Use double quotes around message text, especially if it contains another command.
+
+- `Download the first two images then close this tab`
+- `Switch to tab 2 then download the largest image`
+- `Download the image labeled "Blue lake" then WhatsApp Alex: "Saved it" then close the original tab`
+
+The last example sends a text through WhatsApp Web. It does not attach a file. For a command like `Text Alex: "Saved it"`, Browsermate asks whether to use WhatsApp Web first. Browsermate has no phone SMS access. Sign in on WhatsApp Web yourself. If two contacts share a name, choose the intended conversation on the site before continuing.
+
+**Download images** selects loaded, visible images in the main page in document order. You can choose by number, label or largest pixel area. Browsermate can save up to ten at a time and gives each file a unique name. Open the original first if you want the full resolution of a thumbnail. Hidden images, protected pages, SVG files and some sites that restrict access are unsupported.
+
+The Downloads permission lets Browsermate start downloads and check their status. It checks only IDs returned for the requested files. The tab and website permissions cover switching tabs and interacting with WhatsApp Web. Browsermate asks before each download, send and close by default. Stop prevents the remaining steps. A file already downloading can finish in the browser. If a step fails, check **Activity** for completed steps before repeating anything.
+
+## Tab commands and WhatsApp Web
+
+In **Do a task**, try “Open a new tab”, “Close this tab”, “Close tab 3”, “Switch to the YouTube tab”, “Next tab”, “Duplicate this tab” or “Reload this page”. Tab numbers start at 1 in the current window. Closing a tab requires approval by default. Closing the last tab opens Google to keep the window available. To continue on another tab, try “Switch to tab 2 then click Details”.
 
 For WhatsApp Web, use one exact contact name and a message. For example, type **WhatsApp Jane Doe: I’ll be there at 6!** or **Text Jane Doe on WhatsApp saying "On my way!"**. Browsermate opens WhatsApp Web or selects its tab in the current window. Sign in on the website if needed. Browsermate looks for a matching chat, checks the header, preserves existing drafts and verifies the text in the composer. By default it shows the recipient and draft for approval. Auto-approve skips this prompt. Declining leaves the unsent draft available for review.
 
