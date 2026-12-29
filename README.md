@@ -1,12 +1,14 @@
 # Browsermate
 
-## Install Browsermate 0.1.42
+## Install Browsermate
 
 ### Chrome and Chromium
 
-1. Download [Browsermate for Chrome](Browsermate-Chrome-0.1.42.zip) and extract it to a folder you plan to keep.
+1. Download [Browsermate for Chrome](Browsermate-Chrome-0.1.47.zip) and extract it to a folder you plan to keep.
 2. Open `chrome://extensions`, turn on **Developer mode**, then choose **Load unpacked** and select the extracted folder containing `manifest.json`.
 3. On a website, click Browsermate in the toolbar or press **Alt+Shift+M** to open the side panel. This build requires Chrome 116 or a compatible Chromium browser.
+
+**Updating Chrome on Windows** — Close the panel, extract 0.1.47 over the existing extension folder, run `setup-windows.cmd` again and click **Reload** in `chrome://extensions`. Open **Settings → Check local setup** to verify the updated helpers.
 
 ### Firefox
 
@@ -16,17 +18,25 @@
 
 ### Connect a model
 
-Open **Settings → AI provider** and choose one of the following.
+Run setup from the extracted folder. Chrome and Firefox keep separate sign-ins. The Firefox 0.1.42 native helpers support Linux.
+
+- **Windows with Chrome** — Install Python 3 for Windows and [Codex CLI](https://developers.openai.com/codex/cli/) for Windows. Double-click `setup-windows.cmd` in the extracted folder. It registers the helpers for your Windows user, tests Windows Credential Manager with a temporary entry and checks the Codex connection. You can use Gemini and OpenRouter independently of Codex.
+- **Linux** — With Python 3 and Codex CLI installed, run `python3 -I native/chatgpt.py --install`. To remember OpenRouter and Gemini connections, install the libsecret `secret-tool` utility and run `python3 -I native/keyring.py --install`.
+- **macOS with Chrome** — See the [Chrome setup guide](browsermate-chrome/README.md#connect-your-chatgpt-account).
+
+Reopen Browsermate. In Chrome on Windows and Linux, click **Settings → Check local setup** to verify that this browser can reach Codex and save a temporary credential. The two results are independent. This check sends no AI prompt and does not test your provider account.
+
+Choose **Settings → AI provider** to connect your account.
 
 | Provider | Setup |
 | --- | --- |
-| **ChatGPT through Codex** | On Linux Firefox, install Codex CLI and Python 3. From the extracted Firefox folder, run `python3 -I native/chatgpt.py --install`. Reopen the sidebar, choose **Sign in with ChatGPT**, select a GPT model, and click **Use this model**. Model and Fast tier availability depend on your account and workspace. |
+| **ChatGPT through Codex** | Click **Sign in with ChatGPT**, complete the OpenAI sign-in in the new tab and select **Use this model** for an available GPT model. |
 | **OpenRouter** | Sign in through OpenRouter and select a compatible free model. The model list filters for task and vision capabilities. |
 | **Gemini** | Add a Google AI Studio API key and select a model or enter a compatible model ID. |
 
-To keep OpenRouter and Gemini credentials between sessions on Linux, install the included keyring helper from the extracted extension folder with `python3 -I native/keyring.py --install`. It requires Python 3 and `secret-tool`. If the keyring is unavailable, the sidebar labels connections as session-only. Use **Disconnect** or **Sign out** to remove local access.
+If the system credential store is unavailable, the sidebar labels new Gemini and OpenRouter connections as session-only. Use **Disconnect** or **Sign out** to remove local access.
 
-Browsermate is a browser sidebar that uses GPT through ChatGPT and Codex on Linux Firefox to answer questions about the current page and guide browser tasks. You can also connect OpenRouter or Gemini on either browser.
+Browsermate can use ChatGPT through Codex, OpenRouter or Gemini to answer questions about the current page and guide browser tasks in Chrome and Firefox.
 
 ## Ask about a page
 
@@ -63,7 +73,7 @@ Speech recognition runs locally. Built-in Whisper supports offline transcription
 ## Turbo mode, GPT integration and diagnostics
 
 - **Turbo** handles clear navigation, search, playback and control actions locally. The selected model handles decisions that need page context. Browsermate can validate a small group of independent edits in a single pass, with approval checks still applied.
-- **ChatGPT on Linux Firefox** uses a native helper to connect to the Codex app server. Each GPT request gets a fresh isolated thread. Turbo can reuse the connection for up to 60 idle seconds. Supported models can offer an optional Fast tier for task requests, which may use more plan allowance or credits.
+- **ChatGPT** uses a separate native helper and sign-in for each browser build. Each GPT request gets a fresh isolated Codex thread. Turbo can reuse the connection for up to 60 idle seconds. Chrome can share this connection across questions and tasks on the same GPT model. Supported models can offer an optional Fast tier for task requests, which may use more plan allowance or credits.
 - **Activity** shows the steps executed, model calls and timings, requested reasoning effort, Codex setup when available, browser waits, review time and retries. **Copy error details** makes supported provider errors easier to diagnose.
 
 ## Preview screenshots
@@ -84,7 +94,7 @@ See the [Chrome guide](browsermate-chrome/README.md) or [Firefox guide](browserm
 
 | Directory | Contents |
 | --- | --- |
-| [browsermate-chrome](browsermate-chrome/) | Chromium side panel, Manifest V3 worker, task runner and native helpers |
+| [browsermate-chrome](browsermate-chrome/) | Chromium side panel, Manifest V3 worker, task runner, Codex integration and native helpers |
 | [browsermate-firefox](browsermate-firefox/) | Firefox sidebar, task runner, Codex integration, native helpers and Firefox tests |
 
 Load the corresponding source directory using the browser instructions above. The deterministic tests can run without provider credentials.

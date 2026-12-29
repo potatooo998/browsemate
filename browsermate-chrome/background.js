@@ -1,11 +1,12 @@
 "use strict";
 const policy = BrowsermatePolicy;
 const PAUSED = "Browsermate paused. Turn it back on to use it.";
-const state = {provider: "openrouter", routerConnected: false, routerModel: "", routerPaid: false, routerCatalogRevision: 0, routerBusy: false, enabled: true, chats: [], question: "", running: false, error: false, lastError: null, startedAt: null, status: "Ready when you are", log: [], answer: "", pending: null, tokens: 0, calls: 0, hasKey: false, model: BrowsermateAI.DEFAULT_MODEL};
+const state = {gptConnected:false, gptBusy:false, gptModel:"", gptModels:[], gptNotice:"", gptFast:false, provider: "openrouter", routerConnected: false, routerModel: "", routerPaid: false, routerCatalogRevision: 0, routerBusy: false, enabled: true, chats: [], question: "", running: false, error: false, lastError: null, startedAt: null, status: "Ready when you are", log: [], answer: "", pending: null, tokens: 0, calls: 0, hasKey: false, model: BrowsermateAI.DEFAULT_MODEL};
 let apiKey = "", routerKey = "", routerModels = [], catalogRequest = null, routerAttempt = null, run = null, starting = null, nextId = 0;
 // Secrets stay in the background process and desktop keyring. Only flags go to the sidebar.
 state.keyring = {gemini:"unknown", openrouter:"unknown"};
-let restoring;
+let restoringGPT, stopGeneration = 0;
+state.gptChecked = false;
 const credentialQueues = {gemini:Promise.resolve(),openrouter:Promise.resolve()};
 function withCredential(service, operation) {
   const result = credentialQueues[service].then(operation);
@@ -15,25 +16,32 @@ function withCredential(service, operation) {
 async function keyring(service, op, value) {
   try {
     const reply = await chrome.runtime.sendNativeMessage("org.browsermate.chromium_keyring",
-      op === "save" ? {service,op,value} : {service,op});
+      op === "check" ? {op} : op === "save" ? {service,op,value} : {service,op});
     if (reply?.ok && (op !== "read" || typeof reply.value === "string")) return reply;
   } catch { /* No native error text or request data in diagnostics. */ }
   return null;
 }
-async function restoreConnections() {
-  await Promise.all(["gemini","openrouter"].map(async service => {
-    const saved = await keyring(service, "read");
-    state.keyring[service] = !saved ? "unavailable" : saved.value ? "saved" : "empty";
-    if (!saved?.value && fallbackKeys[service]) {
-      state.keyring[service]="session";
-      if(service==="gemini"){ apiKey=fallbackKeys.gemini; state.hasKey=true; }
-      else { routerKey=fallbackKeys.openrouter; state.routerConnected=true; }
-      return;
-    }
-    if (!saved?.value) return;
-    if (service === "gemini") { apiKey = saved.value; state.hasKey = true; }
-    else { routerKey = saved.value; state.routerConnected = true; }
-  }));
+async function restoreConnection(service) {
+  // Chrome can wake a new worker for a single command. Start only the
+  // requested provider's helper, and serialize reads with saves/removals.
+  if (service === "chatgpt") {
+    if (!state.enabled || run || starting || state.gptChecked) return;
+    if (!gptAttempt) restoringGPT = syncChatGPT("status").catch(()=>{});
+    return restoringGPT;
+  }
+  if (state.keyring[service] !== "unknown") return;
+  await withCredential(service, async () => {
+    if (state.keyring[service] !== "unknown") return;
+    // A reconnect while the keyring was locked supersedes its older entry.
+    const sessionKey = fallbackKeys[service];
+    const saved = sessionKey ? null : await keyring(service, "read");
+    const value = sessionKey || saved?.value;
+    state.keyring[service] = sessionKey ? "session" : !saved ? "unavailable" : value ? "saved" : "empty";
+    if (!value) return;
+    if (service === "gemini") { apiKey = value; state.hasKey = true; }
+    else { routerKey = value; state.routerConnected = true; }
+    if (state.provider === service && !run) state.status = connectionStatus();
+  });
 }
 async function saveCredential(service, value) {
   const saved = await keyring(service, "save", value);
@@ -50,17 +58,95 @@ async function removeCredential(service) {
   if(!removed && sessionOnly){ state.keyring[service]="unavailable"; return; }
   if (!removed) {
     state.keyring[service] = "retry";
-    throw new Error("Could not confirm deletion from the desktop keyring. Unlock the keyring and retry Disconnect.");
+    throw new Error("Could not confirm deletion from the system credential store. Check the helper and retry Disconnect.");
   }
   state.keyring[service] = "empty";
 }
 function connectionStatus() {
   if (!state.enabled) return PAUSED;
+  if (state.provider === "chatgpt") {
+    if (!state.gptConnected) return "ChatGPT · Connect in Settings";
+    if (!state.gptModels.some(item => item.id === state.gptModel)) return "ChatGPT · Choose a model";
+    return "ChatGPT · " + state.gptModel + (state.gptFast ? " · Fast tasks" : "");
+  }
   const router = state.provider === "openrouter";
   const service = router ? "OpenRouter" : "Gemini";
   if (!(router ? state.routerConnected : state.hasKey)) return service + " · Connect in Settings";
-  if (state.keyring[state.provider] === "session") return service + " · Keyring unavailable. This session only.";
-  return service + (router && !state.routerModel ? " connected · Choose a model" : " connected");
+  const session = state.keyring[state.provider] === "session" ? " for this session" : "";
+  return service + " connected" + session + (router && !state.routerModel ? " · Choose a model" : "");
+}
+// The shared object owns just the idle native port. Every request still
+// supplies a complete, independent prompt and opens a new Codex thread.
+let gptAttempt, warmGPT = {};
+function disconnectGPT() {
+  BrowsermateGPT.closeSession(warmGPT);
+  warmGPT = {};
+}
+async function syncChatGPT(op) {
+  if (run || starting || routerAttempt || gptAttempt) throw new Error("Finish the current operation first.");
+  disconnectGPT();
+  const attempt = gptAttempt = new AbortController();
+  state.gptBusy = true;
+  state.gptNotice = op === "login" ? "Finish signing in with ChatGPT in the new tab." : "Checking ChatGPT…";
+  publish();
+  try {
+    const reuse = state.turbo && (op === "status" || op === "login");
+    const account = await BrowsermateGPT.request({op,reuse},attempt.signal,reuse ? warmGPT : undefined);
+    state.gptConnected = !!account.connected;
+    state.gptPlan = account.plan || "";
+    state.gptModels = account.models || [];
+    // A suspended MV3 worker loses its globals. Fast is opt-in for one
+    // model in this Chrome session only, and ends on sign-out.
+    if (!state.gptModel) {
+      state.gptModel = (state.gptModels.find(model => model.default) || state.gptModels[0])?.id || "";
+    }
+    const selected = state.gptModels.find(item => item.id === state.gptModel);
+    if (op === "status" && state.gptConnected && selected?.fast) {
+      const saved = await chrome.storage.session.get("gptFastModel");
+      state.gptFast = saved.gptFastModel === selected.id;
+    } else {
+      state.gptFast = false;
+      await chrome.storage.session.remove("gptFastModel");
+    }
+    if (!state.gptConnected) state.gptNotice = "Sign in with your ChatGPT account.";
+    else if (!state.gptModels.length) state.gptNotice = "Connected, but no GPT models are available. Refresh the list.";
+    else if (!selected) state.gptNotice = "Selected GPT model unavailable. Choose a model to continue.";
+    else state.gptNotice = connectedGPTNotice();
+  } catch (error) {
+    state.gptConnected = false;
+    state.gptFast = false;
+    state.gptModels = [];
+    await chrome.storage.session.remove("gptFastModel").catch(()=>{});
+    state.gptNotice = attempt.signal.aborted ? "Connection canceled." : error.message;
+    if (!attempt.signal.aborted) throw error;
+  } finally {
+    gptAttempt = null;
+    state.gptChecked = true;
+    state.gptBusy = false;
+    update(connectionStatus());
+  }
+}
+function connectedGPTNotice() {
+  return "Connected to ChatGPT" + (state.gptPlan ? " · " + state.gptPlan : "");
+}
+let submitRouterCode;
+async function requestRouterCode(url, signal) {
+  await chrome.tabs.create({url});
+  if (signal.aborted) throw new Error("Sign-in canceled.");
+  let cancel;
+  try {
+    return await new Promise((resolve, reject) => {
+      cancel = () => reject(new Error("Sign-in canceled or timed out."));
+      signal.addEventListener("abort", cancel, {once:true});
+      submitRouterCode = resolve;
+      state.routerCodePending = true;
+      update("Paste the one-time code from the OpenRouter tab in Settings.");
+    });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    submitRouterCode = null;
+    state.routerCodePending = false;
+  }
 }
 function resetCatalog() {
   catalogRequest?.controller.abort();
@@ -96,11 +182,12 @@ function refreshModels() {
   })();
   return request.promise;
 }
-const settingsReady = chrome.storage.local.get(["model", "enabled", "provider", "routerModel", "autoApprove", "turbo"]).then(saved => {
+const settingsReady = chrome.storage.local.get(["model", "enabled", "provider", "routerModel", "gptModel", "autoApprove", "turbo"]).then(saved => {
   state.turbo = saved.turbo !== false;
   state.autoApprove = saved.autoApprove === true;
   if (saved.model) state.model = saved.model;
-  if (["openrouter","gemini"].includes(saved.provider)) state.provider = saved.provider;
+  if (["openrouter","gemini","chatgpt"].includes(saved.provider)) state.provider = saved.provider;
+  if (typeof saved.gptModel === "string") state.gptModel = saved.gptModel;
   if (typeof saved.routerModel === "string") state.routerModel = saved.routerModel;
   if (saved.enabled === false) { state.enabled = false; state.status = PAUSED; }
 });
@@ -536,6 +623,8 @@ function taskValues(job) {
   return [job.task,...job.replies.map(r=>r.answer)].join("\n");
 }
 function stop(message = "Stopped. Requests already sent may still consume quota.") {
+  stopGeneration++;
+  disconnectGPT();
   discardQuestion();
   if (run) {
     if (run.timing.phase === "model") run.timing.requests.push({ms:performance.now()-run.timing.since,effort:run.timing.effort});
@@ -547,17 +636,24 @@ function stop(message = "Stopped. Requests already sent may still consume quota.
   starting = null; run = null; state.taskNotice = ""; state.running = false; state.pending = null; update(!state.enabled ? PAUSED : message);
 }
 async function start(message) {
-  await settingsReady;
   if (!state.enabled) throw new Error(PAUSED);
   if (run || starting) throw new Error("A task is already starting or running. Stop it first.");
-  if (routerAttempt) throw new Error("Finish or cancel account sign-in first.");
+  if (routerAttempt || gptAttempt) throw new Error("Finish or cancel account sign-in first.");
   const provider = state.provider;
-  const key = provider === "openrouter" ? routerKey : apiKey;
-  const model = provider === "openrouter" ? routerModels.find(item => item.id === state.routerModel) : state.model;
   const task = String(message.task || "").trim();
   if (!task || task.length > 12000) throw new Error("Enter a task or question of up to 12,000 characters.");
   const {tabRequest,switchFirst,follow,command,local} = policy.taskRequest(message.mode, task);
   if (tabRequest?.url) policy.safeURL(tabRequest.url);
+  if (!local) {
+    const generation = stopGeneration;
+    await restoreConnection(provider);
+    if (generation !== stopGeneration || provider !== state.provider || !state.enabled) return {ok:false,state};
+    if (run || starting || routerAttempt || gptAttempt) throw new Error("Finish the current operation first.");
+  }
+  const gpt = provider === "chatgpt";
+  const key = gpt ? "" : provider === "openrouter" ? routerKey : apiKey;
+  const model = gpt ? state.gptModels.find(item => item.id === state.gptModel) :
+    provider === "openrouter" ? routerModels.find(item => item.id === state.routerModel) : state.model;
   const taskMode = message.mode === "act";
   const youtube = taskMode && policy.youtubePlayRequest(follow);
   const quick = taskMode && policy.quickTask(follow);
@@ -569,8 +665,14 @@ async function start(message) {
     const first = youtube ? youtube.url : policy.routine(policy.turboGoals(follow)?.[0] || follow)?.destination;
     if (first) tabRequest.url = policy.safeURL(first);
   }
-  const localOnly = (!key || !model) && policy.localCandidate(message.mode,follow,{turbo,voice:message.voice,deep:message.deep});
-  if (!local && !localOnly && !key) throw new Error(provider === "openrouter" ? "Sign in to OpenRouter in Settings first." : "Add your Gemini API key in Settings first.");
+  const connected = gpt ? state.gptConnected : !!key;
+  const localOnly = (!connected || !model) && policy.localCandidate(message.mode,follow,{turbo,voice:message.voice,deep:message.deep});
+  if (!local && !localOnly && gpt) {
+    if (!state.gptConnected) throw new Error("Sign in to ChatGPT in Settings first.");
+    if (!model) throw new Error("Choose a GPT model in Settings.");
+    if (message.mode !== "act" && message.image && !model.image) throw new Error("Choose a GPT model with image support or turn off Screenshot.");
+  }
+  if (!local && !localOnly && !gpt && !key) throw new Error(provider === "openrouter" ? "Sign in to OpenRouter in Settings first." : "Add your Gemini API key in Settings first.");
   if (!local && !localOnly && provider === "openrouter") {
     BrowsermateRouter.validateModel(model, {image:message.mode !== "act" && message.image === true, mode:message.mode === "act" ? "act" : "answer"}, state.routerPaid);
   }
@@ -596,7 +698,7 @@ async function start(message) {
   const job = {id: ++nextId, replies:[], approvalNumber:0, tabId: tab.id, windowId: tab.windowId, tabRequest, switchFirst, command, blank:policy.blankStart(tab), controller: new AbortController(), task:switchFirst ? follow : task, voice:message.voice === true,
     mode: message.mode === "act" ? "act" : "answer", image: message.mode !== "act" && message.image === true, deep: message.deep === true,
     turbo, quick, leading, youtube, localOnly,
-    autoApprove: state.autoApprove,
+    autoApprove: state.autoApprove, fast:gpt && state.gptFast === true && model?.fast === true,
     reviewAll: !state.autoApprove && message.reviewAll === true, provider, model, key, allowPaid: state.routerPaid, history: [], started: performance.now()};
   job.timing = {phase:"other",since:job.started,render:0,local:0,retries:0,requests:[]};
   job.onAction = () => markAction(job);
@@ -641,7 +743,9 @@ async function callModel(job,input) {
   const requestStart = job.timing.since;
   let result;
   try {
-    const answer=job.provider==="openrouter"?BrowsermateRouter.call:BrowsermateAI.call;
+    const answer = job.provider === "chatgpt"
+      ? (key, model, input, signal) => BrowsermateGPT.call(key, model, input, signal, job.gptSession)
+      : job.provider === "openrouter" ? BrowsermateRouter.call : BrowsermateAI.call;
     result=await answer(job.key, job.model, input, controller.signal, text=>{
       if (run===job && !controller.signal.aborted) {
         const first=!state.answer;
@@ -1307,7 +1411,7 @@ async function nextDecision(job,step,limit,multi) {
       const compact = state.turbo && job.mode === "act" && !deep && !job.fullPage && !job.retries &&
         !job.pendingAction && !job.effect?.sensitive && !job.fields && step < limit && !page.coding;
       const modelPage = compact ? policy.focusPage(page,goal,job.history,job.effect?.before) : page;
-      const providerName = job.provider==="openrouter" ? "OpenRouter" : "Gemini";
+      const providerName = job.provider==="openrouter" ? "OpenRouter" : job.provider==="chatgpt" ? "ChatGPT" : "Gemini";
       const progress =
         job.pendingAction ? "Checking whether the previous action succeeded…" :
         step >= limit ? "Checking the final page…" : currentStep ? `${stepLabel(job)} · ${currentStep.goal}` : planOnly ? "Planning your task…" : `Choosing action ${step+1} of ${limit}…`;
@@ -1316,7 +1420,7 @@ async function nextDecision(job,step,limit,multi) {
       let result;
       try {
         result = await callModel(job,{...observation, snapshot:modelPage, compact, task:job.task, voice:job.voice, mode:job.mode, deep, nextGoal, groupFields, batch,
-          history:job.history.slice(-6), planOnly, currentStep, nativePlayTried, allowPlay, completedSteps:currentStep?job.completed:undefined,
+          fast:job.fast, history:job.history.slice(-6), planOnly, currentStep, nativePlayTried, allowPlay, completedSteps:currentStep?job.completed:undefined,
           retry:job.retryReason, verifyOnly:step >= limit || !!job.pendingAction || !!job.fields?.complete && !job.fields.more, pendingAction:job.pendingAction});
       } finally {
         observation.image = null;
@@ -1453,7 +1557,7 @@ async function nextDecision(job,step,limit,multi) {
       state.taskNotice="";
       return {observation,action,plan};
     } catch (error) {
-      if (error.pageUnavailable) throw error;
+      if (error.pageUnavailable || error.gptConnection) throw error;
       if (phase==="observe" && /cannot access|missing host permission|extensions gallery|cannot be scripted|restricted domain|permission denied/i.test(error.message)) {
         throw new Error("The browser blocked access to this page. Check Browsermate’s site access or use Choose page.");
       }
@@ -1505,6 +1609,10 @@ async function processJob(job) {
       await timed(job,"action",() => BrowsermateCommands.run(job,chrome.tabs));
       if (state.status.startsWith("Finished")) job.timing.local++;
       return;
+    }
+    if (job.provider === "chatgpt") {
+      if (state.turbo) job.gptSession = warmGPT;
+      else if (job.mode === "act") job.gptSession = {};
     }
     const youtube = job.youtube;
     const multi = job.mode === "act" && !youtube && policy.needsPlan(job.task);
@@ -1786,6 +1894,7 @@ async function processJob(job) {
       state.status = error.name === "AbortError" ? "Request stopped or timed out. No further actions will run." : error.message;
     }
   } finally {
+    if (job.gptSession && (job.gptSession !== warmGPT || state.error || job.controller.signal.aborted)) BrowsermateGPT.closeSession(job.gptSession);
     clearTimeout(job.streamTimer);
     if (run === job) {
       reportTiming(job);
@@ -1808,10 +1917,34 @@ function handleMessage(message,sender) {
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("sidebar.html") || message.event) return;
   return (async () => {
     await settingsReady;
-    restoring ||= restoreConnections().then(() => {
-      if (state.routerConnected || state.hasKey) state.status = connectionStatus();
-    });
-    await restoring;
+    // A setup check can wake the worker. Skip normal credential restoration
+    // and never forward native replies, account data or errors to the panel.
+    if (message.type === "checkSetup") {
+      if (!state.enabled) return {error:PAUSED};
+      if (run || starting || routerAttempt || gptAttempt) return {error:"Finish the current operation first."};
+      if (message.helper === "codex") {
+        const reply = await BrowsermateGPT.request({op:"check"}).catch(() => null);
+        return {ok:reply?.ok === true};
+      }
+      if (message.helper === "storage") {
+        const reply = await keyring(undefined, "check");
+        return {ok:reply?.ok === true};
+      }
+      return {error:"Unknown helper."};
+    }
+    if (message.type === "cancelSignIn") {
+      if (gptAttempt || routerAttempt) stopGeneration++;
+      gptAttempt?.abort();
+      routerAttempt?.abort();
+      return {ok:true,state};
+    }
+    if (message.type === "stop") { stop(); return {ok:true}; }
+    if (message.type === "start") return await start(message);
+    if (message.type === "getState" || (message.type === "chatgpt" && message.op === "model"))
+      await restoreConnection(state.provider);
+    if (message.type === "settings") await restoreConnection("gemini");
+    if (["routerModels","routerSignIn","routerSave","routerSignOut"].includes(message.type))
+      await restoreConnection("openrouter");
     if (message.type === "getState") return {state};
     if (message.type === "replyTask") return await replyToTask(message);
     // Never resume using a credential or setting the user replaced.
@@ -1822,6 +1955,7 @@ function handleMessage(message,sender) {
       const turbo = message.enabled === true;
       await chrome.storage.local.set({turbo});
       state.turbo = turbo;
+      if (!turbo) disconnectGPT();
       publish();
       return {ok:true, state};
     }
@@ -1835,8 +1969,9 @@ function handleMessage(message,sender) {
     }
     if (message.type === "setEnabled") {
       state.enabled = message.enabled === true;
-      if (!state.enabled) { routerAttempt?.abort(); resetCatalog(); stop(PAUSED); }
-      else update("Browsermate is on. Ready when you are.");
+      if (!state.enabled) { gptAttempt?.abort(); routerAttempt?.abort(); resetCatalog(); stop(PAUSED); }
+      else if (state.provider === "chatgpt") await syncChatGPT("status").catch(()=>{});
+      else { await restoreConnection(state.provider); update(connectionStatus()); }
       await chrome.storage.local.set({enabled: state.enabled});
       return {ok: true, state};
     }
@@ -1856,17 +1991,49 @@ function handleMessage(message,sender) {
       publish(); return {ok: true, state};
     }
     if (message.type === "setProvider") {
-      if (run || starting || routerAttempt) throw new Error("Stop the current operation before changing providers.");
-      if (!["gemini", "openrouter"].includes(message.provider)) throw new Error("Unknown provider.");
+      if (run || starting || routerAttempt || gptAttempt) throw new Error("Stop the current operation before changing providers.");
+      if (!["gemini", "openrouter", "chatgpt"].includes(message.provider)) throw new Error("Unknown provider.");
+      if (state.provider === "chatgpt") disconnectGPT();
       state.provider = message.provider;
       await chrome.storage.local.set({provider: state.provider});
+      if (state.provider === "chatgpt" && state.enabled) await syncChatGPT("status").catch(()=>{});
+      else await restoreConnection(state.provider);
       update(connectionStatus());
+      return {ok:true,state};
+    }
+    if (message.type === "chatgpt") {
+      if (state.provider !== "chatgpt" || !["login","logout","status","model"].includes(message.op))
+        throw new Error("Choose ChatGPT in Settings first.");
+      if (!state.enabled && message.op !== "logout") throw new Error(PAUSED);
+      if (message.op === "model") {
+        const selected = state.gptModels.find(item => item.id === message.model);
+        if (run || starting || gptAttempt || !selected)
+          throw new Error("Finish the current task and choose an available GPT model.");
+        if (message.fast === true && !selected.fast) throw new Error("Fast mode is unavailable for this model. Refresh the model list.");
+        if (!warmGPT.fromStatus) disconnectGPT();
+        await chrome.storage.local.set({gptModel:message.model});
+        await chrome.storage.session.set({gptFastModel:message.fast === true ? message.model : null});
+        state.gptModel = message.model;
+        state.gptFast = message.fast === true;
+        state.gptNotice = connectedGPTNotice();
+        update(connectionStatus());
+      } else await syncChatGPT(message.op);
       return {ok:true,state};
     }
     if (message.type === "routerModels") {
       if (!state.enabled) throw new Error(PAUSED);
       if (!routerKey) throw new Error("Sign in to OpenRouter first.");
       return refreshModels();
+    }
+    if (message.type === "routerCode") {
+      if (!submitRouterCode || routerAttempt?.signal.aborted) throw new Error("Start a new OpenRouter sign-in first.");
+      const code = typeof message.code === "string" ? message.code.trim() : "";
+      if (!code || code.length > 4096 || /\s/.test(code)) throw new Error("Paste the one-time code from OpenRouter.");
+      submitRouterCode(code);
+      submitRouterCode = null;
+      state.routerCodePending = false;
+      update("Connecting to OpenRouter…");
+      return {ok:true};
     }
     if (message.type === "routerSignIn") {
       if (!state.enabled) throw new Error(PAUSED);
@@ -1876,26 +2043,33 @@ function handleMessage(message,sender) {
       const timeout=setTimeout(()=>attempt.abort(),240000);
       update("Finish signing in on OpenRouter…");
       try {
-        const key = await BrowsermateRouter.signIn(chrome.identity, attempt.signal);
+        const requestCode = message.useCode === true ? requestRouterCode : undefined;
+        const key = await BrowsermateRouter.signIn(chrome.identity, attempt.signal, requestCode);
         if (attempt.signal.aborted || !state.enabled) throw new Error("Sign-in canceled.");
         await withCredential("openrouter", async () => {
           if (attempt.signal.aborted) throw new Error("Sign-in canceled.");
           const previous = routerKey;
+          const previousStorage = state.keyring.openrouter;
           await saveCredential("openrouter", key);
           if (attempt.signal.aborted) {
             if (state.keyring.openrouter === "saved") {
               if (previous) await saveCredential("openrouter",previous);
               else await removeCredential("openrouter");
+            } else {
+              if (previousStorage === "session") fallbackKeys.openrouter = previous;
+              else delete fallbackKeys.openrouter;
+              await chrome.storage.session.set({fallback:fallbackKeys});
+              state.keyring.openrouter = previousStorage;
             }
             throw new Error("Sign-in canceled.");
           }
           resetCatalog(); routerKey = key; state.routerConnected = true; state.routerPaid = false;
+          if (["routerSignIn","Sign-in code exchange","routerCode"].includes(state.lastError?.stage)) state.lastError = null;
           update(connectionStatus());
         });
       } finally {clearTimeout(timeout);routerAttempt = null; state.routerBusy = false; publish();}
       return {ok:true,state};
     }
-    if (message.type === "cancelSignIn") {routerAttempt?.abort();return {ok:true,state};}
     if (message.type === "routerCancel") { routerAttempt?.abort(); return {ok:true,state}; }
     if (message.type === "routerSignOut") {
       if (run || starting) throw new Error("Stop the current task before signing out.");
@@ -1940,8 +2114,6 @@ function handleMessage(message,sender) {
       update(connectionStatus());
       return {ok:true,state};
     });
-    if (message.type === "start") return await start(message);
-    if (message.type === "stop") { stop(); return {ok: true}; }
     if (message.type === "approve") {
       if (run && message.id === state.pending?.id && run.resolveApproval) run.resolveApproval(message.approved === true);
       return {ok: true};

@@ -4,11 +4,42 @@
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and choose the folder containing `manifest.json`.
 4. Open a normal website and click the Browsermate toolbar icon or press **Alt+Shift+M**. Change the shortcut at `chrome://extensions/shortcuts`. Chrome 142 and later can toggle the side panel with this shortcut. In earlier versions, close the panel with its close button.
-5. In Settings choose **OpenRouter** or **Google Gemini**. Connect each service once in Chrome and select a compatible model.
+5. In **Settings → AI provider**, choose **ChatGPT**, **OpenRouter** or **Google Gemini**. Connect the service and select a compatible model.
 
 This build uses the Chromium side panel and Manifest V3. It supports Chrome 116 and newer and Chromium builds with the same extension APIs. Chrome and Firefox use separate installations. Keep the Firefox build for Firefox.
 
-## Faster tasks and replies in 0.1.42
+If the OpenRouter window stalls, choose **Cancel connection** and close the window. Choose **Sign in with a code**, authorize Browsermate in the new OpenRouter tab, then paste the one-time code into the field in Browsermate Settings and click **Connect**. Complete this within four minutes. Select a free model and click **Use this model**.
+
+## Check local setup on Windows or Linux
+
+After installing the helpers, open **Settings → Check local setup** below the provider options. Run this check in each browser. A successful Codex check means the browser could start the ChatGPT helper and get a response from Codex. The storage check saves, reads and removes a temporary entry for the current OS user. Both checks work before sign-in. They send no prompts or page content and leave existing logins unchanged.
+
+If a check fails, make sure you ran setup from this browser’s folder. Check that `codex --version` works for ChatGPT, or unlock your credential store for Gemini and OpenRouter. Run the relevant installer again, reopen the sidebar and retry. After the checks pass, connect the provider separately to verify account access and model availability.
+
+## Windows setup for all three providers
+
+Install Python 3 for Windows and the Windows [Codex CLI](https://developers.openai.com/codex/cli/). Extract the ZIP, then double-click `setup-windows.cmd` beside `manifest.json`. The installer registers per-user native helpers and checks both independently. One check saves, reads and removes a temporary Credential Manager entry. The other starts Codex and checks its account connection without sending a prompt. Reopen the sidebar after setup.
+
+For a single helper, open PowerShell in the extracted folder. Run `py -3 -I native/chatgpt.py --install` for ChatGPT or `py -3 -I native/keyring.py --install` to save Gemini and OpenRouter credentials. Gemini and OpenRouter can also connect for the current session. If setup cannot find Codex, check `codex --version` in Windows PowerShell and run the ChatGPT installer there. Repeat setup after moving Python or Codex.
+
+## Connect your ChatGPT account
+
+Chrome 0.1.47 supports ChatGPT through the local Codex CLI. If you already load the source folder, click **Reload** on Browsermate in `chrome://extensions` and reopen the panel.
+
+1. Install [Codex CLI](https://developers.openai.com/codex/cli/) and Python 3. Open a terminal in the extracted Chrome folder. Check that `codex --version` works. On Windows, use the Windows versions of Python and Codex from PowerShell.
+2. Run the one-time helper installer for your system. On **Windows** use the setup above. On **macOS or Linux** use `python3 -I native/chatgpt.py --install`. Repeat if you move Python or Codex. The helper registers for extension ID `dbdnlbjmcpokfgciinpmpbcikhmkmldk`.
+3. Choose **Settings → AI provider → ChatGPT**. Click **Refresh** if the panel was open during setup. Click **Sign in with ChatGPT** and complete sign-in on the OpenAI page. Return to the website you want to use.
+4. Select a GPT model and click **Use this model**. **Vision** marks models that accept screenshots. Use **Refresh** to check model availability, or **Sign out** to switch accounts.
+
+The browser sends your request, page context and any approved image to OpenAI through Codex. Browsermate checks for ChatGPT authentication before each turn and rejects API-key sessions. Your account and workspace determine which models and [Codex usage](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) are available. Requests and retries may use allowance or eligible credits. **Fast mode for tasks** is optional on supported models and may use more. It applies to the saved model for this Chrome session until you sign out or turn it off.
+
+The helper keeps its own Codex sign-in on disk. Chrome and Chromium profiles under one OS user share it. Firefox and your regular CLI have separate sign-ins. Sign out in Browsermate before removing the helper. The profile lives at `~/.local/share/browsermate-chrome/chatgpt` on Linux, `~/Library/Application Support/Browsermate Chrome/ChatGPT` on macOS or `%LOCALAPPDATA%\Browsermate Chrome\ChatGPT` on Windows.
+
+## Faster tasks and replies
+
+**Upgrading to 0.1.47 on Windows** — Close the panel, extract the new build into your existing extension folder and run `setup-windows.cmd` again. Click **Reload** in `chrome://extensions` and use **Settings → Check local setup**. Setup updates the installed helper without replacing your Codex sign-in.
+
+Chrome restores the selected provider on demand. Standalone tab commands can run without starting a provider helper. With **Turbo** enabled, questions and tasks on the same GPT model can share a Codex process for up to 60 idle seconds. Each request checks the account and starts a fresh isolated thread. Windows now reads Codex replies as they arrive.
 
 In **Do a task**, say or type `Open a new tab` to open Google. You can also name an address or a search. Browsermate opens recognized destinations directly. This applies to Browsermate commands only. Your browser’s own New Tab button and keyboard shortcut stay unchanged.
 
@@ -57,7 +88,7 @@ A model can propose up to six independent edits, dropdown choices or named toggl
 
 ## Connections and privacy
 
-Browsermate uses the Linux desktop keyring when the accompanying helper is installed. The Chrome and Chromium helper has its own entries, separate from Firefox. Browsermate installations under the same Linux account in Chrome and Chromium share these entries. If needed, install the helper from this folder with `python3 -I native/keyring.py --install`. It uses Python 3 and /usr/bin/secret-tool and registers a native messaging host for the extension ID in the standard Chrome and Chromium user directories. Without an available helper, connections last for the browser session. The extension does not copy Firefox logins.
+For **Gemini and OpenRouter**, the helper uses Windows Credential Manager on Windows and the desktop keyring on Linux. The Chrome and Chromium helper has its own entries, separate from Firefox. Browsermate installations under the same OS account in Chrome and Chromium share these entries. On Linux, install the helper from this folder with `python3 -I native/keyring.py --install`. It uses Python 3 and /usr/bin/secret-tool and registers a native messaging host for the extension ID in the standard Chrome and Chromium user directories. Without an available keyring helper, these connections last for the browser session.
 
 Choose **Disconnect** in the selected provider to remove its local credentials. Disconnect before uninstalling to remove saved logins. You can revoke issued keys at the provider. OpenRouter sign-in suggests a $1 limit and no expiry. Review the consent screen. For Google, use a project with billing disabled if you require free-only usage.
 
@@ -131,7 +162,7 @@ Each failed step can get up to seven retries. Browsermate reads the page again b
 
 ## Voice assistant (0.1.30)
 
-Tap the microphone beside Send to find **Settings → Voice assistant**. Enable it, select **Ask about page** or **Do a task**, then tap the microphone and allow access. Speak one request. Pause for about three quarters of a second or tap the microphone again to finish. Use **Cancel** or Escape to discard it. The microphone switches off when you finish or cancel. Speed and accuracy depend on your device, language and background noise.
+Enable **Settings → Voice assistant** to show the microphone beside Send. Turning it off hides the microphone and stops any recording or playback. Select **Ask about page** or **Do a task**, then tap the microphone and allow access. Speak one request. Pause for about three quarters of a second or tap the microphone again to finish. Use **Cancel** or Escape to discard it. The microphone switches off when you finish or cancel. Speed and accuracy depend on your device, language and background noise.
 
 **Send after a pause** is on by default. Turn it off to edit every transcript before sending. Quiet recordings are amplified locally. Existing drafts, recovered or uncertain results, changes of mode or page and recordings reaching 30 seconds require manual review. Transcription can make mistakes. Check your task approval settings before enabling automatic sending. **Speak replies** uses browser speech synthesis and can be muted in Settings. Use **Stop audio** or Escape to interrupt. System voices and their network usage depend on your browser and OS.
 

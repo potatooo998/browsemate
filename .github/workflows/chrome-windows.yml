@@ -1,0 +1,33 @@
+name: Chrome on Windows
+on:
+  push:
+    paths:
+      - 'browsermate-chrome/**'
+      - 'tests/chrome*'
+      - '.github/workflows/chrome-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chrome:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            browsermate-chrome
+            tests
+      - name: Test Windows launcher and native messaging
+        run: python -I tests/chrome-native.py
+      - name: Install Chromium
+        if: ${{ !cancelled() }}
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.58.2
+          npx --no-install playwright install chromium --no-shell
+      - name: Run the unpacked extension with scripted providers
+        if: ${{ !cancelled() }}
+        run: node tests/chrome.cjs

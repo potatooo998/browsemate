@@ -47,8 +47,33 @@
   <h2>Provider &amp; model</h2>
   <button id="cancel-signin" type="button" hidden>Cancel connection</button>
   <label for="provider">AI provider</label>
-  <select id="provider"><option value="gemini">Google Gemini · API key</option><option value="openrouter">OpenRouter · account sign-in</option></select>
+  <select id="provider"><option value="gemini">Google Gemini · API key</option><option value="openrouter">OpenRouter · account sign-in</option><option value="chatgpt">ChatGPT · Account sign-in</option></select>
   <p id="connection-note" class="hint" role="status"></p>
+  <div id="gpt-settings" hidden>
+    <p id="gpt-status" class="hint" role="status"></p>
+    <div class="row">
+      <button type="button" id="gpt-login" class="primary">Sign in with ChatGPT</button>
+      <button type="button" id="gpt-logout" hidden>Sign out</button>
+      <button type="button" id="gpt-refresh">Refresh</button>
+    </div>
+    <details id="gpt-setup">
+      <summary>Set up ChatGPT through Codex</summary>
+      <p class="hint">Install <a href="https://developers.openai.com/codex/cli/" target="_blank" rel="noreferrer">Codex CLI ↗</a> and Python 3. Complete setup once in the extracted Chrome folder, then click Refresh.</p>
+      <p class="hint">Windows<br>Double-click <code>setup-windows.cmd</code> to check Codex and set up saved logins.</p>
+      <p class="hint">macOS or Linux<br><code>python3 -I native/chatgpt.py --install</code></p>
+    </details>
+    <div id="gpt-picker" hidden>
+      <label for="gpt-model">GPT model</label>
+      <select id="gpt-model"></select>
+      <div id="gpt-fast-option" class="task-approvals" hidden>
+        <label>Fast mode for tasks<input type="checkbox" role="switch" id="gpt-fast" aria-describedby="gpt-fast-hint"></label>
+        <p id="gpt-fast-hint" class="hint">May use more of your plan or credits. Applies to Do a task and its retries for this model until Chrome restarts or you sign out.</p>
+      </div>
+      <div class="row"><button type="button" id="gpt-save" class="primary">Use this model</button></div>
+    </div>
+    <p class="hint">Uses your ChatGPT account through Codex. Tasks and retries count toward your plan and can use eligible credits. No API key is needed.</p>
+    <p class="hint">Your prompt, page context and any selected screenshot go to OpenAI. <a href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noreferrer">Check usage and credits ↗</a></p>
+  </div>
   <div id="gemini-settings">
   <label for="api-key">API key</label><input id="api-key" type="password" placeholder="Paste your key" autocomplete="off">
   <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noreferrer">Sign in to Google AI Studio &amp; get a key ↗</a>
@@ -65,13 +90,30 @@
   </div>
   <div id="router-settings" hidden>
     <p class="hint">Only compatible free models are listed. Your request and page context go to OpenRouter and the chosen model provider.</p>
-    <div class="row"><button id="router-signin" type="button">Sign in to OpenRouter</button><button id="router-signout" type="button" hidden>Disconnect</button></div>
+    <div class="row">
+      <button id="router-signin" type="button">Sign in to OpenRouter</button>
+      <button id="router-code-signin" type="button">Sign in with a code</button>
+      <button id="router-signout" type="button" hidden>Disconnect</button>
+    </div>
+    <div id="router-code-box" hidden>
+      <label for="router-code">One-time code from the OpenRouter tab</label>
+      <input id="router-code" type="password" autocomplete="off" maxlength="4096" spellcheck="false">
+      <div class="row"><button id="router-code-submit" class="primary" type="button" disabled>Connect</button></div>
+    </div>
     <p id="router-catalog-status" class="hint" aria-live="polite">Only free models with active providers are listed. Availability and quotas can change.</p>
     <label for="router-model">Model</label><select id="router-model" aria-describedby="route-note"></select>
     <p id="route-note" class="hint" hidden>OpenRouter chooses a compatible free model for each request. The provider may vary and can include Gemma. Screenshots go to the chosen provider.</p>
     <div class="row"><button id="router-save" type="button" class="primary">Use this model</button><button id="router-refresh" type="button">Refresh list</button></div>
     <p class="hint">Browsermate suggests a $1 limit and no expiry for this connection. Review both during sign-in. Disconnect removes the local key. <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">Manage or revoke OpenRouter keys</a></p>
   </div>
+  <section id="local-setup">
+    <button type="button" class="small" id="check-setup" aria-describedby="check-hint">Check local setup</button>
+    <p class="hint" id="check-hint">Checks Codex and tests storage with a temporary credential. Sends no prompts or page content.</p>
+    <div role="status" aria-live="polite">
+      <p class="hint" id="check-codex"></p>
+      <p class="hint" id="check-storage"></p>
+    </div>
+  </section>
   <p id="version" class="hint"></p>
 </section>
 <p id="page-hint" class="hint" role="status" hidden></p>
@@ -132,7 +174,7 @@
   <div class="toolbar">
     <label title="Include screenshot"><input id="image" type="checkbox" aria-label="Include screenshot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg><span>Screenshot</span></label>
     <label title="Think deeper"><input id="deep" type="checkbox" aria-label="Think deeper"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4"/></svg><span>Think</span></label>
-    <button id="mic" disabled type="button" title="Enable voice assistant in Settings" aria-label="Enable voice assistant in Settings"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg></button>
+    <button id="mic" hidden disabled type="button" title="Speak" aria-label="Speak"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg></button>
     <button id="start" class="primary" title="Ask page" aria-label="Ask page" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
     <button id="stop" class="primary" title="Stop" aria-label="Stop" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
   </div>

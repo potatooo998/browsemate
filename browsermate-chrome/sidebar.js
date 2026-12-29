@@ -30,9 +30,9 @@
     feedback();
   }
   let voice;
-  let savingSetting = false;
+  let savingSetting = false, checkingSetup = false;
   function controls() {
-    const busy = savingSetting || currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy;
+    const busy = savingSetting || currentState?.running || pendingCommand || testing || loginPending || currentState?.routerBusy || currentState?.gptBusy;
     const paused = currentState?.enabled === false;
     const power = $("power");
     power.textContent = paused ? "Resume" : "Pause";
@@ -49,15 +49,22 @@
     $("turbo").disabled = !connected || busy;
     $("auto-approve").disabled = !connected || busy;
     $("provider").disabled = !connected || busy;
+    $("check-setup").disabled = !connected || busy || paused || checkingSetup;
     $("router-save").disabled = !connected || busy || paused || !$("router-model").value;
     $("router-refresh").disabled = !connected || busy || paused || catalogLoading || !currentState?.routerConnected;
     $("router-signin").textContent = currentState?.routerConnected ? "Reconnect" : "Sign in to OpenRouter";
     $("router-signin").disabled = !connected || busy || paused;
-    $("router-signout").disabled = !!currentState?.running;
+    $("router-code-signin").disabled = $("router-signin").disabled;
+    $("router-signout").disabled = !!busy;
     $("router-signout").hidden = !currentState?.routerConnected && currentState?.keyring?.openrouter !== "retry";
     $("choose-page").disabled = !connected || busy;
     $("use-page").disabled = !connected || busy;
-    $("cancel-signin").hidden = !(loginPending || currentState?.routerBusy);
+    $("cancel-signin").hidden = !(loginPending || currentState?.routerBusy || currentState?.gptBusy);
+    $("gpt-login").disabled = $("gpt-refresh").disabled = !connected || busy || paused;
+    $("gpt-logout").disabled = !connected || !!busy;
+    $("gpt-model").disabled = !connected || busy || paused || !currentState?.gptModels?.length;
+    $("gpt-save").disabled = $("gpt-model").disabled || !$("gpt-model").value;
+    $("gpt-fast").disabled = $("gpt-model").disabled || $("gpt-fast-option").hidden;
   }
   window.addEventListener("error", event => report(new Error(`Interface error: ${event.message}. Reload Browsermate in chrome://extensions.`)));
   window.addEventListener("unhandledrejection", event => { event.preventDefault(); report(event.reason || new Error("The extension could not complete the request.")); });
@@ -106,6 +113,19 @@
   }
   function render(state) {
     if (!state) { report(new Error("The extension returned no status. Reload Browsermate.")); return; }
+    // A local command can wake a worker without touching any account. Keep
+    // the last checked labels until the worker actually checks that provider.
+    // These flags are for display only. The worker owns all authorization.
+    if (currentState) {
+      if (!state.gptChecked && !state.gptBusy)
+        for (const key of ["gptNotice","gptPlan","gptModels","gptModel","gptFast","gptConnected"])
+          state[key] = currentState[key];
+      for (const [service,flag] of [["gemini","hasKey"],["openrouter","routerConnected"]]) {
+        if (state.keyring[service] !== "unknown") continue;
+        state.keyring[service] = currentState.keyring[service];
+        state[flag] = currentState[flag];
+      }
+    }
     const newTurn = currentState?.turnId !== state.turnId;
     const review = state.pending && !currentState?.pending;
     const finished = currentState?.running && !state.running;
@@ -121,21 +141,55 @@
     $("turbo").checked = state.turbo !== false;
     $("auto-approve").checked = !!state.autoApprove;
     $("review-label").hidden = mode !== "act" || !!state.autoApprove;
-    showDiagnostic(state.lastError);
+    if (state.lastError) showDiagnostic(state.lastError);
+    else $("error-details").hidden = true;
     $("provider").value = state.provider || "gemini";
     $("provider").options[0].textContent = state.hasKey ? "Google Gemini · Connected" : "Google Gemini · API key";
     $("provider").options[1].textContent = state.routerConnected ? "OpenRouter · Connected" : "OpenRouter · Account sign-in";
     $("api-key").placeholder = state.hasKey ? "Connected · Leave blank to keep key" : "Paste your key";
     if (changedProvider || state.provider !== "gemini") $("api-key").value = "";
+    $("provider").options[2].textContent = state.gptConnected ? "ChatGPT · Connected" : "ChatGPT · Account sign-in";
+    $("connection-note").hidden = state.provider === "chatgpt";
+    $("gpt-settings").hidden = state.provider !== "chatgpt";
+    $("gpt-status").textContent = state.gptNotice || "Sign in to use GPT models through Codex.";
+    $("gpt-setup").hidden = !!state.gptConnected;
+    if (state.gptNotice?.startsWith("ChatGPT helper unavailable")) $("gpt-setup").open = true;
+    $("gpt-login").hidden = !!state.gptConnected;
+    $("gpt-logout").hidden = $("gpt-picker").hidden = !state.gptConnected;
+    const picker = $("gpt-model");
+    const models = state.gptModels || [];
+    const revision = JSON.stringify([models,state.gptModel,state.gptFast]);
+    if (picker.dataset.revision !== revision) {
+      picker.dataset.revision = revision;
+      picker.replaceChildren(...models.map(item => new Option(item.name + (item.image ? " · Vision" : ""),item.id)));
+      picker.value = state.gptModel || "";
+      if (models.length && !picker.value) {
+        const placeholder = new Option("Choose a GPT model", "", true, true);
+        placeholder.disabled = true;
+        picker.prepend(placeholder);
+      }
+      showTaskSpeed();
+    }
     const storage = state.keyring?.[state.provider];
     $("connection-note").textContent = storage === "saved" ?
-      "Saved in your Linux keyring until you disconnect." :
+      "Saved in your system credential store until you disconnect." :
       storage === "retry" ? "Key removal incomplete. Retry Disconnect." :
-      storage === "session" ? "Keyring unavailable. This login is only in memory. Unlock the keyring and save again." :
-      storage === "unavailable" ? "Desktop keyring unavailable. Check the helper or unlock your keyring, then reload Browsermate." :
-      "This connection will be saved in your Linux keyring.";
+      storage === "session" ? "This login lasts for this session. Check the credential helper and reconnect to save it." :
+      storage === "unavailable" ? "Session only. To save logins, run setup-windows.cmd on Windows or install the Linux keyring helper, then reload Browsermate." :
+      "This connection will be saved in your system credential store.";
     $("gemini-settings").hidden = state.provider !== "gemini";
     $("router-settings").hidden = state.provider !== "openrouter";
+    const showCode = state.routerCodePending && $("router-code-box").hidden;
+    $("router-code-box").hidden = !state.routerCodePending;
+    if (!state.routerCodePending) {
+      $("router-code").value = "";
+      $("router-code-submit").disabled = true;
+    }
+    if (showCode) {
+      $("settings").hidden = false;
+      reveal($("router-code-box"));
+      $("router-code").focus({preventScroll:true});
+    }
     if (changedModel && !catalogChanged && !changedProvider) renderCatalog(state.routerModel);
     localError = "";
     if (!pendingCommand && !testing) localStatus = "";
@@ -376,17 +430,86 @@
   }
   setInterval(refreshVisibleCatalog, 30000);
   document.addEventListener("visibilitychange", refreshVisibleCatalog);
+  $("check-setup").onclick = async () => {
+    if ($("check-setup").disabled) return;
+    checkingSetup = true;
+    controls();
+    const setup = $("local-setup");
+    const main = document.querySelector("main");
+    async function check(helper, label, success, failure) {
+      const output = $("check-" + helper);
+      output.textContent = label + " · Checking…";
+      let message;
+      try {
+        const result = await send({type:"checkSetup", helper}, 30000);
+        message = result.ok ? success : failure;
+      } catch {
+        message = "Check incomplete. Try again when Browsermate is ready.";
+      }
+      // Follow expanding results only while the user is still viewing them.
+      const follow = !$("settings").hidden && setup.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1;
+      output.textContent = label + " · " + message;
+      if (follow) setup.scrollIntoView({block:"end"});
+    }
+    const checks = [
+      check("codex", "ChatGPT", "Codex responded. Sign-in is checked separately.",
+        "Couldn’t reach Codex. Check the CLI and run ChatGPT setup again."),
+      check("storage", "Gemini and OpenRouter", "Credential storage passed.",
+        "Couldn’t verify storage. Unlock your credential store or rerun setup to save logins.")
+    ];
+    setup.scrollIntoView({block:"nearest"});
+    try { await Promise.all(checks); }
+    finally { checkingSetup = false; controls(); }
+  };
   $("provider").onchange = async () => {
     try {
-      const result=await send({type:"setProvider",provider:$("provider").value});
+      const result=await send({type:"setProvider",provider:$("provider").value},35000);
       render(result.state);
     } catch(error){$("provider").value=currentState?.provider||"gemini";report(error);}
   };
-  $("router-signin").onclick = async () => {
+  function showTaskSpeed() {
+    const id = $("gpt-model").value;
+    const supported = currentState.gptModels.some(item => item.id === id && item.fast === true);
+    $("gpt-fast-option").hidden = !supported;
+    $("gpt-fast").checked = supported && currentState.gptModel === id && !!currentState.gptFast;
+    $("gpt-fast").disabled = !supported || $("gpt-model").disabled;
+  }
+  $("gpt-model").onchange = () => { showTaskSpeed(); controls(); };
+  async function chatGPT(op) {
+    localError = "";
+    try {
+      const result = await send({type:"chatgpt",op,model:$("gpt-model").value,fast:$("gpt-fast").checked},op === "login" ? 300000 : 35000);
+      render(result.state);
+      if (op === "model") { $("settings").hidden = true; $("task").focus(); }
+    } catch (error) { report(error); }
+  }
+  $("gpt-login").onclick = () => chatGPT("login");
+  $("gpt-refresh").onclick = () => chatGPT("status");
+  $("gpt-logout").onclick = () => chatGPT("logout");
+  $("gpt-save").onclick = () => chatGPT("model");
+  async function signIn(useCode) {
     loginPending=true; localError=""; localStatus="Finish signing in on OpenRouter…"; controls(); feedback();
-    try { render((await send({type:"routerSignIn"},300000)).state); }
+    try {
+      render((await send({type:"routerSignIn",useCode},300000)).state);
+      if (!$("settings").hidden) reveal($("router-catalog-status"));
+    }
     catch(error){report(error);}
     finally {loginPending=false;localStatus="";controls();feedback();}
+  }
+  $("router-signin").onclick = () => signIn(false);
+  $("router-code-signin").onclick = () => signIn(true);
+  $("router-code").oninput = () => {
+    $("router-code-submit").disabled = !$("router-code").value.trim();
+  };
+  $("router-code").onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) $("router-code-submit").click();
+  };
+  $("router-code-submit").onclick = async () => {
+    const code = $("router-code").value.trim();
+    $("router-code").value = "";
+    $("router-code-submit").disabled = true;
+    try { await send({type:"routerCode",code}); }
+    catch (error) { report(error); }
   };
   $("router-signout").onclick=async()=>{try{render((await send({type:"routerSignOut"},30000)).state);}catch(error){report(error);}};
   $("image").onchange=()=>{
@@ -406,7 +529,10 @@
     try{render((await send({type:"routerSave",model:$("router-model").value,mode,image:mode === "answer" && $("image").checked})).state);$("settings").hidden=true;$("task").focus();}
     catch(error){report(error);}
   };
-  const hasCredential = state => state?.provider === "openrouter" ? state.routerConnected : state?.hasKey;
+  function hasCredential(state) {
+    if (state?.provider === "chatgpt") return state.gptConnected && state.gptModels.some(model => model.id === state.gptModel);
+    return state?.provider === "openrouter" ? state.routerConnected : state?.hasKey;
+  }
   $("cancel-signin").onclick=()=>send({type:"cancelSignIn"}).catch(report);
 
   $("settings-toggle").onclick = () => {
@@ -434,7 +560,7 @@
   $("power").onclick = async () => {
     if (!connected || pendingToggle) return;
     pendingToggle = true; controls();
-    try { render((await send({type: "setEnabled", enabled: currentState?.enabled === false})).state); }
+    try { render((await send({type: "setEnabled", enabled: currentState?.enabled === false}, 35000)).state); }
     catch (error) { report(error); }
     finally { pendingToggle = false; controls(); }
   };
@@ -536,7 +662,10 @@
       turbo:currentState.turbo,voice:voice.isVoice($("task").value),deep:$("deep").checked,image:mode === "answer" && $("image").checked
     })) {
       $("settings").hidden=false;
-      if(currentState?.provider==="openrouter"){$("router-signin").focus();report(new Error("Sign in to OpenRouter in Settings first."));}
+      if (currentState?.provider === "chatgpt") {
+        reveal($("gpt-settings"));
+        report(new Error("Sign in to ChatGPT and choose a model in Settings."));
+      } else if(currentState?.provider==="openrouter"){$("router-signin").focus();report(new Error("Sign in to OpenRouter in Settings first."));}
       else {$("api-key").focus();report(new Error("Add your API key in Settings, then click Save & test connection."));}
       return;
     }
@@ -550,7 +679,7 @@
         await chooseWebsite();
         return;
       }
-      const result = await send({...request, windowId, tabId:tab?.id});
+      const result = await send({...request, windowId, tabId:tab?.id}, currentState.provider === "chatgpt" ? 35000 : 8000);
       if (result.ok) {
         voice.started(result.state);
         if ($("task").value === draft) $("task").value = "";
@@ -574,7 +703,7 @@
   (async () => {
     try {
       windowId = (await chrome.windows.getCurrent()).id;
-      const {state} = await send({type: "getState"},20000);
+      const {state} = await send({type: "getState"},35000);
       connected = true; localStatus = "";
       $("model").value = state.model;
       $("settings").hidden = !!hasCredential(state) && (state.provider !== "openrouter" || !!state.routerModel);

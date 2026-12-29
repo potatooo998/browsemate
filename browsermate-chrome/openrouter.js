@@ -36,6 +36,8 @@ globalThis.BrowsermateRouter = (() => {
       503:"The model provider is unavailable or no provider matches this request. See Error details."
     };
     let message = advice[numeric] || (response ? "OpenRouter could not complete the request. See Error details." : "Could not reach OpenRouter. Check your internet connection, then try again.");
+    if (context.stage === "Sign-in code exchange" && [400, 401].includes(numeric))
+      message = "OpenRouter rejected this code. Start sign-in again to get a fresh code.";
     if (context.stage !== "AI request") message = `${context.stage}: ${message}`;
     const details = {provider:"OpenRouter",time:new Date().toISOString(),stage:context.stage,model:context.model||"Not applicable",http_status:response?.status??null,code:scrub(code,secrets)};
     for (const name of ["error_type","provider_name","provider_code","limit_source","reason"]) {
@@ -88,15 +90,13 @@ globalThis.BrowsermateRouter = (() => {
     };
     visit(input);return strings;
   }
-  async function signIn(identity, signal) {
+  async function popupCode(identity, auth, state, signal) {
+    if (!identity?.getRedirectURL || !identity.launchWebAuthFlow)
+      throw new Error("This browser cannot open the sign-in window. Choose Sign in with a code.");
     const redirect = new URL(identity.getRedirectURL("browsermate-openrouter"));
     if (redirect.protocol !== "https:" || redirect.username || redirect.password) throw new Error("Chrome did not provide a secure sign-in callback.");
-    const state = random(), verifier = random();
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-    const auth = new URL(ORIGIN + "/auth");
-    // The callback points to this Chrome extension’s identity redirect URL.
-    auth.search = new URLSearchParams({callback_url: redirect.href, redirect_uri: redirect.href, state, code_challenge: encoded(new Uint8Array(digest)), code_challenge_method: "S256", key_label: "Browsermate", limit: "1.00", expiration: "never"}).toString();
-    if (signal.aborted) throw new Error("Sign-in canceled.");
+    auth.searchParams.set("callback_url", redirect.href);
+    auth.searchParams.set("state", state);
     let callback;
     let abort;
     try {
@@ -106,11 +106,24 @@ globalThis.BrowsermateRouter = (() => {
       });
       callback = new URL(await Promise.race([identity.launchWebAuthFlow({url: auth.href, interactive: true}), canceled]));
     } catch {
-      throw new Error(signal.aborted ? "Sign-in canceled or timed out. Close the old OpenRouter sign-in window before retrying." : "OpenRouter sign-in was canceled or Chrome did not complete the callback. Try connecting again.");
+      throw new Error(signal.aborted ? "Sign-in canceled or timed out. Close the old OpenRouter sign-in window before retrying." : "Chrome could not finish OpenRouter sign-in. Retry or choose Sign in with a code.");
     } finally { signal.removeEventListener("abort", abort); }
     if (signal.aborted) throw new Error("Sign-in canceled.");
     if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname || callback.searchParams.get("state") !== state || callback.searchParams.has("error")) throw new Error("The OpenRouter sign-in callback could not be verified.");
-    const code = callback.searchParams.get("code");
+    return callback.searchParams.get("code");
+  }
+  async function signIn(identity, signal, requestCode) {
+    const state = random(), verifier = random();
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    const auth = new URL(ORIGIN + "/auth");
+    auth.search = new URLSearchParams({
+      code_challenge: encoded(new Uint8Array(digest)), code_challenge_method: "S256",
+      key_label: "Browsermate", limit: "1.00", expiration: "never"
+    }).toString();
+    if (signal.aborted) throw new Error("Sign-in canceled.");
+    // With no callback URL OpenRouter shows a one-time code in the tab.
+    const code = requestCode ? await requestCode(auth.href, signal) : await popupCode(identity, auth, state, signal);
+    if (signal.aborted) throw new Error("Sign-in canceled.");
     if (!code || code.length > 4096) throw new Error("OpenRouter did not return a valid sign-in code.");
     const response = await request(API + "/auth/keys", {method: "POST", redirect: "error", credentials: "omit", signal,
       headers: {"Content-Type": "application/json"}, body: JSON.stringify({code, code_verifier: verifier, code_challenge_method: "S256"})}, {stage:"Sign-in code exchange"}, [code,verifier,state]);

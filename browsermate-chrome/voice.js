@@ -40,7 +40,7 @@ function setupVoice({storage, currentPage, mode, controls, report, clearError}) 
     $("voice-status").textContent = message;
     $("wave").classList.toggle("active", active);
     $("voice-cancel").textContent = speaking ? "Stop audio" : "Cancel";
-    mic.title = !enabled() ? "Enable voice assistant in Settings" : session?.listening ? "Finish recording" : "Speak";
+    mic.title = session?.listening ? "Finish recording" : "Speak";
     mic.setAttribute("aria-label", mic.title);
     mic.setAttribute("aria-pressed", String(!!session?.listening));
     controls();
@@ -84,7 +84,7 @@ function setupVoice({storage, currentPage, mode, controls, report, clearError}) 
     deviceId = prefs.device || "";
     if (enabled()) refreshDevices();
     field("enabled").disabled = false;
-    $("voice-options").hidden = !enabled();
+    mic.hidden = $("voice-options").hidden = !enabled();
     if (!enabled() || (speaking && !field("speak").checked)) cancel();
     else if (!session && !speaking) show("");
     else controls();
@@ -312,13 +312,7 @@ function setupVoice({storage, currentPage, mode, controls, report, clearError}) 
     if (event.isTrusted && enabled() && !test.disabled) listen(true);
   };
   mic.onclick = event => {
-    if (!event.isTrusted || mic.disabled) return;
-    if (!enabled()) {
-      if ($("settings").hidden) $("settings-toggle").click();
-      field("enabled").focus({preventScroll:true});
-      field("enabled").closest("section").scrollIntoView({block:"start"});
-      return;
-    }
+    if (!event.isTrusted || !enabled() || mic.disabled) return;
     if (session) finish(session);
     else listen();
   };
@@ -332,7 +326,7 @@ function setupVoice({storage, currentPage, mode, controls, report, clearError}) 
     isVoice: draft => !!spokenDraft && draft === spokenDraft,
     update(disabled) {
       input.disabled = test.disabled = disabled || !!session;
-      mic.disabled = field("enabled").disabled || disabled || !!session?.testing || (!!session && !session.listening);
+      mic.disabled = !enabled() || field("enabled").disabled || disabled || !!session?.testing || (!!session && !session.listening);
     },
     started(state) { replyId = state.turnId; },
     render(state) {
